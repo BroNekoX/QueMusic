@@ -164,11 +164,16 @@ void WebDavCache::downloadNext(Task *task)
         return;
     }
 
-    finish(task->url, task->dir + QLatin1Char('/') + task->audioName);
+    // finish() 会 removeFirst()，必须先取出值，否则 url 指向已被销毁的队列元素
+    const QString doneUrl = task->url;
+    const QString donePath = task->dir + QLatin1Char('/') + task->audioName;
+    finish(doneUrl, donePath);
 }
 
 void WebDavCache::finish(const QString &url, const QString &localPath)
 {
+    if (m_queue.isEmpty())
+        return;
     m_queue.removeFirst();
     m_busy = false;
     if (QFileInfo::exists(localPath)) {

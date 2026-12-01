@@ -24,6 +24,7 @@ AbstractButton {
     property color hoverColor: Theme.hoverColor
     property color buttonColor: Theme.secondaryColor
     property int iconSize: Style.texticon
+    property real iconOpacity: 1
 
     // ==== 尺寸控制 ====
     implicitHeight: 40
@@ -57,6 +58,7 @@ AbstractButton {
     
     contentItem: Text {
         scale: root.pressed ? root.pressedScale : 1.0
+        opacity: root.iconOpacity
         Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         anchors.fill: parent
         text: root.iconCharacter

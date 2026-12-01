@@ -92,7 +92,7 @@ QVariant FavoritesModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> FavoritesModel::roleNames() const
 {
     return {
-        {IdRole,        "favId"},
+        {IdRole,        "songId"},
         {TitleRole,     "title"},
         {ArtistRole,    "artist"},
         {CoverRole,     "cover"},
@@ -111,7 +111,7 @@ QVariantMap FavoritesModel::get(int row) const
 
     const FavoriteItem &item = m_items.at(row);
     return {
-        {QStringLiteral("id"), item.id},
+        {QStringLiteral("songId"), item.id},
         {QStringLiteral("title"), item.title},
         {QStringLiteral("artist"), item.artist},
         {QStringLiteral("cover"), item.cover},

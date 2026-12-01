@@ -260,7 +260,7 @@ QHash<int, QByteArray> LocalMusicScanner::roleNames() const
         {FileUrlRole,      "fileUrl"},
         {TitleRole,        "title"},
         {ArtistRole,       "artist"},
-        {CoverUrlRole,     "coverUrl"},
+        {CoverUrlRole,     "cover"},
         {DurationRole,     "duration"}
     };
 }
@@ -283,7 +283,7 @@ QVariant LocalMusicScanner::get(int index, const QString &role) const
         return e.title;
     if (r == QStringLiteral("artist"))
         return e.artist;
-    if (r == QStringLiteral("coverUrl"))
+    if (r == QStringLiteral("cover"))
         return e.coverUrl;
     if (r == QStringLiteral("duration"))
         return e.duration;

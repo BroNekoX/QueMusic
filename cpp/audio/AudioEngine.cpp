@@ -317,21 +317,42 @@ bool AudioEngine::setupSink()
 
     m_audioFrozen.store(true, std::memory_order_release);
 
+    bool parked = true;
     if (m_thread.joinable()) {
-        for (int i = 0; i < 200 && !m_decodeParked.load(std::memory_order_acquire); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        {
+            std::unique_lock<std::mutex> lock(m_parkMutex);
+            parked = m_parkCv.wait_for(lock, std::chrono::milliseconds(20), [this] {
+                return m_decodeParked.load(std::memory_order_acquire);
+            });
+        }
+        if (!parked) {
+            // 常规取不到才打断：解码线程可能阻塞在 readFrames() 里
+            m_decoder.abort();
+            std::unique_lock<std::mutex> lock(m_parkMutex);
+            parked = m_parkCv.wait_for(lock, std::chrono::milliseconds(500), [this] {
+                return m_decodeParked.load(std::memory_order_acquire);
+            });
+            m_decoder.clearAbort();
+        }
     }
     m_decodeActive.store(false, std::memory_order_relaxed);
 
-    invokeOnOutput([this, rate, channels] {
+    invokeOnOutput([this, rate, channels, parked] {
         m_dsp.prepare(double(rate));
         m_stretch.prepare(channels, rate);
         m_stretchIn.resize(size_t(kMaxStretchInputFrames) * size_t(qMax(1, channels)));
         m_scratch.resize(size_t(kMaxChunkFrames) * size_t(qMax(1, channels)));
+        if (!parked) {
+            // 解码线程未确认停止：宁可不重建，也不能让写者读到正在换的缓冲
+            qWarning() << "[audio] 解码线程未停下，跳过环形缓冲重建";
+            return;
+        }
         for (auto &ring : m_rings)
             ring.configure(kRingSeconds * rate, channels);
     });
 
+    // 复位停放标志，下一次重建必须等到解码线程重新确认
+    m_decodeParked.store(false, std::memory_order_release);
     m_audioFrozen.store(false, std::memory_order_release);
     m_ringGen.store(0, std::memory_order_relaxed);
     m_ringBaseMs.store(0.0, std::memory_order_relaxed);
@@ -1165,28 +1186,10 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
             && m_decodeEof.load(std::memory_order_relaxed)
             && m_playingFlag.load(std::memory_order_relaxed)
             && !m_autoSwitchPending.load(std::memory_order_acquire)) {
-            if (m_nextReady.exchange(false, std::memory_order_acq_rel)) {
-                QUrl nextUrl;
-                QVariantMap nextHeaders;
-                {
-                    QMutexLocker lock(&m_pendingUrlMutex);
-                    nextUrl = m_nextUrl;
-                    nextHeaders = m_nextHeaders;
-                    m_nextUrl.clear();
-                    m_nextHeaders.clear();
-                    m_pendingUrl = nextUrl;
-                    m_pendingHeaders = nextHeaders;
-                    m_pendingEpoch = m_sourceEpoch.load(std::memory_order_acquire);
-                }
-                if (nextUrl.isEmpty()) {
-                    m_drained.store(true, std::memory_order_relaxed);
-                } else {
-                    m_pendingSeekMs.store(0, std::memory_order_release);
-                    m_autoSwitchPending.store(true, std::memory_order_release);
-                    m_openRequest.store(true, std::memory_order_relaxed);
-                    m_drained.store(false, std::memory_order_relaxed);
-                    m_advancePending.store(true, std::memory_order_release);
-                }
+            if (m_nextReady.load(std::memory_order_acquire)) {
+                // 实时线程只置位：QUrl/QVariantMap 的搬运交给解码线程
+                m_switchRequested.store(true, std::memory_order_release);
+                m_autoSwitchPending.store(true, std::memory_order_release);
             } else {
                 m_drained.store(true, std::memory_order_relaxed);
             }
@@ -1209,6 +1212,7 @@ void AudioEngine::beginGeneration(qint64 baseMs)
 {
     const int next = m_ringGen.load(std::memory_order_relaxed) + 1;
 
+    // clear() 只把 head 推到 tail，游标保持单调，因此这里与进行中的 read() 并发也是安全的
     m_rings[next & 1].clear();
     m_ringBaseMs.store(double(baseMs), std::memory_order_relaxed);
     m_ringGen.store(next, std::memory_order_release);
@@ -1241,11 +1245,41 @@ void AudioEngine::decodeLoop()
     while (!m_quit.load(std::memory_order_relaxed)) {
 
         if (m_audioFrozen.load(std::memory_order_acquire)) {
-            m_decodeParked.store(true, std::memory_order_release);
+            {
+                std::lock_guard<std::mutex> lock(m_parkMutex);
+                m_decodeParked.store(true, std::memory_order_release);
+            }
+            m_parkCv.notify_all();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
         m_decodeParked.store(false, std::memory_order_release);
+
+        if (m_switchRequested.exchange(false, std::memory_order_acq_rel)) {
+            QUrl url;
+            QVariantMap headers;
+            {
+                QMutexLocker lock(&m_pendingUrlMutex);
+                url = m_nextUrl;
+                headers = m_nextHeaders;
+                m_nextUrl.clear();
+                m_nextHeaders.clear();
+                m_pendingUrl = url;
+                m_pendingHeaders = headers;
+                m_pendingEpoch = m_sourceEpoch.load(std::memory_order_acquire);
+            }
+            m_nextReady.store(false, std::memory_order_release);
+            if (url.isEmpty()) {
+                m_autoSwitchPending.store(false, std::memory_order_release);
+                m_drained.store(true, std::memory_order_relaxed);
+            } else {
+                m_pendingSeekMs.store(0, std::memory_order_release);
+                m_openRequest.store(true, std::memory_order_relaxed);
+                m_drained.store(false, std::memory_order_relaxed);
+                m_advancePending.store(true, std::memory_order_release);
+            }
+            continue;
+        }
 
         if (m_openRequest.exchange(false, std::memory_order_relaxed)) {
             QMetaObject::invokeMethod(this, [this] { setLoaded(false); }, Qt::QueuedConnection);
@@ -1274,6 +1308,11 @@ void AudioEngine::decodeLoop()
                             && m_decoder.open(toSourceUrl(url), &error, headerText);
             m_opening.store(false, std::memory_order_release);
             const bool autoSwitch = m_autoSwitchPending.exchange(false, std::memory_order_acq_rel);
+            if (!ok && m_audioFrozen.load(std::memory_order_acquire)) {
+                // 这次失败是重建输出时的打断造成的，解冻后重试，不要当成播放错误
+                m_openRequest.store(true, std::memory_order_relaxed);
+                continue;
+            }
             if (!ok) {
                 m_decodeActive.store(false, std::memory_order_relaxed);
                 if (autoSwitch)
@@ -1342,6 +1381,15 @@ void AudioEngine::decodeLoop()
                 m_decodeEof.store(false, std::memory_order_relaxed);
                 m_drained.store(false, std::memory_order_relaxed);
             }
+        } else if (read < 0) {
+            m_decodeEof.store(true, std::memory_order_relaxed);
+            m_decodeActive.store(false, std::memory_order_relaxed);
+            const int epoch = m_sourceEpoch.load(std::memory_order_acquire);
+            QMetaObject::invokeMethod(this, [this, epoch] {
+                if (epoch == m_sourceEpoch.load(std::memory_order_acquire))
+                    emitError(2, tr("音频解码中断"));
+            }, Qt::QueuedConnection);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         } else if (m_decoder.isOpen()) {
             m_decodeEof.store(true, std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

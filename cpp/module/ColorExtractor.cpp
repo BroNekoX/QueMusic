@@ -17,6 +17,7 @@ constexpr int kSampleSize = 48; // 固定采样，控制遍历量
 constexpr int kDecodeSize = 96; // 解码即降采样
 constexpr int kSimilarDistance = 120;
 constexpr int kSimilarDistanceSq = kSimilarDistance * kSimilarDistance;
+constexpr qint64 kMaxCoverBytes = 8LL * 1024 * 1024;
 
 // 封面无有效主色（纯灰/纯白）时的兜底配色
 QVector<QColor> defaultColors()
@@ -105,7 +106,16 @@ void ColorExtractor::extractColorsFromUrl(const QUrl &url)
             return extract(decodeForColor(path));
         });
     } else if (!url.isEmpty()) {
-        m_pendingReply = m_networkManager->get(QNetworkRequest(url));
+        QNetworkRequest request(url);
+        request.setTransferTimeout(8000);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::NoLessSafeRedirectPolicy);
+        m_pendingReply = m_networkManager->get(request);
+        QNetworkReply *reply = m_pendingReply;
+        connect(reply, &QNetworkReply::downloadProgress, this, [reply](qint64 done, qint64) {
+            if (done > kMaxCoverBytes)
+                reply->abort();
+        });
     }
 }
 
@@ -119,6 +129,8 @@ void ColorExtractor::onImageDownloaded(QNetworkReply *reply)
         return;
 
     const QByteArray data = reply->readAll();
+    if (data.isEmpty() || data.size() > kMaxCoverBytes)
+        return;
     const QString cacheKey = reply->url().toString();
     // 网络图解码也放后台
     runTask(cacheKey, [data]() {
@@ -136,25 +148,45 @@ void ColorExtractor::runTask(const QString &cacheKey, const std::function<Extrac
         return;
     }
 
-    const int generation = ++m_generation;
+    ++m_generation;
     setBusy(true);
 
+    // 只保留一个在跑的任务：快速切歌时旧任务的结果没人要，留着只是白占内存
+    m_pendingKey = cacheKey;
+    m_pendingTask = task;
+    if (!m_taskRunning)
+        startTask();
+}
+
+void ColorExtractor::startTask()
+{
+    if (m_pendingKey.isEmpty() || !m_pendingTask)
+        return;
+
+    const QString key = m_pendingKey;
+    std::function<ExtractionResult()> task = std::move(m_pendingTask);
+    m_pendingKey.clear();
+    m_pendingTask = nullptr;
+
+    m_taskRunning = true;
+    const int generation = m_generation;
     auto *watcher = new QFutureWatcher<ExtractionResult>(this);
     connect(watcher, &QFutureWatcher<ExtractionResult>::finished, this,
-            [this, watcher, generation, cacheKey]() {
+            [this, watcher, generation, key]() {
                 const ExtractionResult result = watcher->result();
                 watcher->deleteLater();
+                m_taskRunning = false;
 
                 // 期间又切歌，丢弃过期结果
-                if (generation != m_generation)
-                    return;
-
-                if (!result.colors.isEmpty())
-                    m_cache.insert(cacheKey, new ExtractionResult(result));
-                applyResult(result);
-                setBusy(false);
+                if (generation == m_generation) {
+                    if (!result.colors.isEmpty())
+                        m_cache.insert(key, new ExtractionResult(result));
+                    applyResult(result);
+                    setBusy(false);
+                }
+                startTask();
             });
-    watcher->setFuture(QtConcurrent::run(task));
+    watcher->setFuture(QtConcurrent::run(std::move(task)));
 }
 
 void ColorExtractor::applyResult(const ExtractionResult &result)

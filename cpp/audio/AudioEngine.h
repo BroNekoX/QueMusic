@@ -22,8 +22,10 @@
 
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -333,6 +335,7 @@ private:
     QUrl m_nextUrl;
     QVariantMap m_nextHeaders;
     std::atomic<bool> m_nextReady{false};
+    std::atomic<bool> m_switchRequested{false};
     std::atomic<bool> m_autoSwitchPending{false};
     std::function<void()> m_advanceCallback;
     std::atomic<bool> m_advancePending{false};
@@ -423,6 +426,8 @@ private:
 
     std::atomic<bool> m_audioFrozen{false};
     std::atomic<bool> m_decodeParked{false};
+    std::mutex m_parkMutex;
+    std::condition_variable m_parkCv;
 
     QTimer *m_pollTimer = nullptr;
     QTimer *m_saveTimer = nullptr;

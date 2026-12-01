@@ -170,11 +170,8 @@ void LogManager::writeLine(int level, const QString &category, const QString &me
     while (m_recentLines.size() > kMaxPreviewLines)
         m_recentLines.removeFirst();
 
-        // 重建预览的开销与条数成正比：警告以上立即刷新，其余交给合并器
-    if (level >= Level::Warning)
-        refreshPreview();
-    else
-        m_previewTimer.start();
+    // 重建预览 = 500 条字符串拼接：警告成串出现时必须合并，不能逐条重建
+    m_previewTimer.start(level >= Level::Warning ? 0 : 300);
 }
 
 void LogManager::ensureLogFile()

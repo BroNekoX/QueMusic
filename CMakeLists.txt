@@ -189,7 +189,8 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         resources/window-bar/setting.svg resources/window-bar/settingd.svg
         resources/icon.ico
         resources/icon.png
-        resources/loader.gif
+        resources/loader-light.gif
+        resources/loader-dark.gif
         resources/pic/back1.jpg
         resources/pic/back2.jpg
         resources/pic/back3.jpg

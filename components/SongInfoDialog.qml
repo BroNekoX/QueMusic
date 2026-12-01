@@ -19,10 +19,10 @@ QOptionDialog {
     readonly property list<var> rows: {
         if (!info) return []
         if (isList)
-            return [["名称", info.title || info.name || ""], ["创建者", info.artist || info.singer || ""],
+            return [["名称", info.title || info.name || ""], ["创建者", info.artist || ""],
                     ["曲目", info.duration > 0 ? info.duration + " 首" : "—"], ["来源", sourceName]]
         const sec = info.duration || 0
-        return [["歌手", info.artist || info.singer || ""], ["专辑", info.album || "—"],
+        return [["歌手", info.artist || ""], ["专辑", info.album || "—"],
                 ["时长", Math.floor(sec / 60) + ":" + ("0" + Math.floor(sec % 60)).slice(-2)],
                 ["音质", ["标准", "无损", "Hi-Res"][Config.soundQuality] || "标准"], ["来源", sourceName]]
     }
@@ -63,7 +63,7 @@ QOptionDialog {
                 }
                 Text {
                     width: parent.width
-                    text: root.info ? (root.info.artist || root.info.singer || "") : ""
+                    text: root.info ? (root.info.artist || "") : ""
                     font.pixelSize: 12
                     color: Theme.textColor
                     elide: Text.ElideRight

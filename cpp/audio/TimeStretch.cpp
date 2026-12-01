@@ -51,13 +51,14 @@ void TimeStretch::setSpeed(double speed)
     ensureCapacity();
 }
 
-// 按当前速度预留稳态最大驻留量
+// 按整个可选速度区间的最坏情况预留，setSpeed() 才能在音频回调里零分配
 void TimeStretch::ensureCapacity()
 {
     if (m_channels <= 0)
         return;
-    const size_t inNeed = (size_t(guardFrames()) * 4 + size_t(kMaxPushFrames)) * size_t(m_channels);
-    const size_t outNeed = size_t(guardFrames()) * 6 * size_t(m_channels);
+    const int worst = qMax(guardFramesFor(0.25), guardFramesFor(4.0));
+    const size_t inNeed = (size_t(worst) * 4 + size_t(kMaxPushFrames)) * size_t(m_channels);
+    const size_t outNeed = size_t(worst) * 6 * size_t(m_channels);
     const size_t prevNeed = size_t(m_corr) * size_t(m_channels);
     if (m_inBuf.capacity() < inNeed)
         m_inBuf.reserve(inNeed);
@@ -70,6 +71,12 @@ void TimeStretch::ensureCapacity()
 int TimeStretch::guardFrames() const
 {
     return m_hopIn + std::abs(m_hopOut - m_hopIn) + m_search + m_window;
+}
+
+int TimeStretch::guardFramesFor(double speed) const
+{
+    const int hopIn = qMax(16, int(std::lround(m_hopOut * qBound(0.25, speed, 4.0))));
+    return hopIn + std::abs(m_hopOut - hopIn) + m_search + m_window;
 }
 
 void TimeStretch::push(const float *in, int frames)

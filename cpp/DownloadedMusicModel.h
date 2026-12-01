@@ -63,11 +63,15 @@ signals:
 
 private:
     void applyItems(const QVector<DownloadedItem> &items);
+    void scheduleReload();
 
     QString m_downloadDir;
     QVector<DownloadedItem> m_items;
     // 丢弃过期的扫描结果
     quint64 m_generation = 0;
+    bool m_scanRunning = false;
+    bool m_rescanPending = false;
+    bool m_reloadScheduled = false;
 };
 
 #endif // DOWNLOADEDMUSICMODEL_H

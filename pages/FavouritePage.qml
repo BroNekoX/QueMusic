@@ -339,7 +339,7 @@ Item {
                     anchors.centerIn: parent
                     visible: FavoritePlaylists.loading
                     playing: visible
-                    source: "qrc:/QueMusic/resources/loader.gif"
+                    source: Options.darkis ? "qrc:/QueMusic/resources/loader-light.gif" : "qrc:/QueMusic/resources/loader-dark.gif"
                 }
                 Text {
                     anchors.centerIn: parent
@@ -381,7 +381,7 @@ Item {
 
                 function addToQueue(e: var): void {
                     if (Options.queue.indexOfPath(e.path) !== -1) return
-                    Options.queue.append({ name: e.title, path: e.path, songer: e.artist, source: e.source })
+                    Options.queue.append({ name: e.title, path: e.path, artist: e.artist, source: e.source })
                     Options.warned("已加入播放列表", 1)
                 }
                 function toggleFav(e: var): void {
@@ -557,8 +557,8 @@ Item {
                 const rows = []
                 for (let i = 0; i < total; i++) {
                     const item = favSongSort.at(i)
-                    if (item && item.id)
-                        rows.push({ name: item.title, path: item.id, songer: item.artist, source: item.source })
+                    if (item && item.songId)
+                        rows.push({ name: item.title, path: item.songId, artist: item.artist, source: item.source })
                 }
                 const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0
                 if (added === 0) {

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QDebug>
+#include <QRandomGenerator>
 #include <QTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -49,9 +50,20 @@ inline void request(QNetworkAccessManager *nam, QObject *context, const QUrl &ur
         const QNetworkReply::NetworkError error = reply->error();
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray response = reply->readAll();
-        const bool accepted = error == QNetworkReply::NoError || (httpStatus >= 200 && httpStatus < 300 && !response.isEmpty());
-        if (!accepted && attempt == 0 && operation == QNetworkAccessManager::GetOperation) {
-            QTimer::singleShot(300, context, [=]() {
+        const bool accepted = error == QNetworkReply::NoError
+                              || (httpStatus >= 200 && httpStatus < 300);
+        // 401/403/404 重试只会放大问题；429/5xx 与传输层错误才值得再试一次
+        const bool retriable = !accepted
+                               && (error == QNetworkReply::TimeoutError
+                                   || error == QNetworkReply::TemporaryNetworkFailureError
+                                   || error == QNetworkReply::NetworkSessionFailedError
+                                   || error == QNetworkReply::HostNotFoundError
+                                   || error == QNetworkReply::ConnectionRefusedError
+                                   || error == QNetworkReply::UnknownNetworkError
+                                   || httpStatus == 429
+                                   || (httpStatus >= 500 && httpStatus < 600));
+        if (retriable && attempt == 0 && operation == QNetworkAccessManager::GetOperation) {
+            QTimer::singleShot(300 + int(QRandomGenerator::global()->bounded(200)), context, [=]() {
                 request(nam, context, url, userAgent, referer, cookie, operation, body, done,
                         extraHeaders, 1);
             });

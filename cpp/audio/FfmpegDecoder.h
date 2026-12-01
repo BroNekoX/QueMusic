@@ -83,6 +83,7 @@ private:
     double m_lastPtsMs = 0.0;
     double m_skipUntilMs = 0.0;
     bool m_eof = false;
+    int m_error = 0;
     std::atomic<bool> m_abort{false};
     Meta m_meta;
 };

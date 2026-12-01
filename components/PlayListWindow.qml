@@ -377,7 +377,7 @@ Item {
                         if (!item || !item.hash)
                             continue
                         rows.push({ name: item.title, path: item.hash,
-                                    songer: item.artist, source: item.source || root.songSource })
+                                    artist: item.artist, source: item.source || root.songSource })
                     }
                     const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0
                     if (added === 0)

@@ -156,7 +156,7 @@ Item {
             for (let i = 0; i < Songs.rowCount(); i++) {
                 const song = Songs.get(i);
                 if (!song || !song.path || filePage.chooseIndex.indexOf(song.songId) === -1) continue;
-                rows.push({ name: song.name, path: song.path, songer: song.singer || "", source: -1 });
+                rows.push({ name: song.name, path: song.path, artist: song.artist || "", source: -1 });
             }
         } else if (filePage.setMode === 4) {
             for (let j = 0; j < localFileModel.count; j++) {
@@ -165,7 +165,7 @@ Item {
                 // 标题/歌手由 LocalMusicScanner 后台解析，不再同步开 TagLib
                 const title = localFileModel.get(j, "title") || "";
                 const artist = localFileModel.get(j, "artist") || "";
-                rows.push({ name: title || localFileModel.get(j, "fileName"), path: path, songer: artist, source: -1 });
+                rows.push({ name: title || localFileModel.get(j, "fileName"), path: path, artist: artist, source: -1 });
             }
         }
         // 一次批量追加，逐条 append 会触发 N 次插入与信号
@@ -224,7 +224,7 @@ Item {
             const item = searching ? Songs.searchResults.getRow(i) : Songs.get(i);
             if (item === undefined || item === null) continue;
             if (!item.name || !item.path) continue;
-            rows.push({ name: item.tagTitle || item.name, path: item.path, songer: item.tagArtist || item.singer || "", source: -1 });
+            rows.push({ name: item.tagTitle || item.name, path: item.path, artist: item.tagArtist || item.artist || "", source: -1 });
         }
         // 批量接口内部去重，并只发一次插入信号
         const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0;
@@ -252,7 +252,7 @@ Item {
             const name = row ? (row.title || row.name) : localFileModel.get(i, "fileName");
             const path = row ? row.fileUrl.toString() : localFileModel.get(i, "fileUrl").toString();
             if (!name || !path) continue;
-            rows.push({ name: name, path: path, songer: row ? (row.artist || "") : "", source: -1 });
+            rows.push({ name: name, path: path, artist: row ? (row.artist || "") : "", source: -1 });
         }
         const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0;
         if (added === 0) {
@@ -878,7 +878,7 @@ Item {
                         }
                         const fileName = filePath.split('/').pop(); // 使用 '/' 分割，取最后一部分
                         if (fileName && filePath) {
-                            importList.push({ name: fileName, path: filePath, singer: "" });
+                            importList.push({ name: fileName, path: filePath, artist: "" });
                         }
                     }
 
@@ -1128,7 +1128,7 @@ Item {
                     required property int songId
                     required property string name
                     required property string path
-                    required property string singer
+                    required property string artist
                     required property string tagTitle
                     required property string tagArtist
                     required property string tagCoverUrl
@@ -1152,7 +1152,7 @@ Item {
                         return MusicApi.readLocalCoverHint(listfile.path);
                     }
                     property string songTitle: listfile.tagTitle || listfile.name
-                    property string artistName: listfile.tagArtist || listfile.singer || ""
+                    property string artistName: listfile.tagArtist || listfile.artist || ""
 
                     Behavior on color { ColorAnimation { duration: 120 } }
 
@@ -1506,7 +1506,7 @@ Item {
                     required property string artist
                     required property int duration
                     required property int index
-                    required property string coverUrl
+                    required property string cover
                     id: listLocalFile
                     height: 60
                     width: localFileView.width - 16
@@ -1533,7 +1533,7 @@ Item {
                         width: 44
                         height: 44
                         image: {
-                            if (listLocalFile.coverUrl !== "") return listLocalFile.coverUrl;
+                            if (listLocalFile.cover !== "") return listLocalFile.cover;
                             if (!listLocalFile.rowPath) return "";
                             return MusicApi.readLocalCoverHint(listLocalFile.rowPath);
                         }

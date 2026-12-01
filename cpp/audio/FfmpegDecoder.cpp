@@ -338,10 +338,14 @@ int FfmpegDecoder::decodeNextFrame()
                 av_packet_unref(m_pkt);
                 continue;
             }
+            if (read != AVERROR_EOF && !m_abort.load(std::memory_order_relaxed))
+                m_error = read;
             m_eof = true;
             avcodec_send_packet(m_codecCtx, nullptr);
             continue;
         }
+        if (!m_abort.load(std::memory_order_relaxed))
+            m_error = ret;
         return 0;
     }
 }
@@ -355,8 +359,13 @@ int FfmpegDecoder::readFrames(float *out, int frames)
     while (produced < frames) {
         if (m_stageOffset >= m_stageFrames) {
             m_stageFrames = m_stageOffset = 0;
-            if (m_abort.load(std::memory_order_relaxed) || decodeNextFrame() == 0)
+            if (m_abort.load(std::memory_order_relaxed))
                 break;
+            if (decodeNextFrame() == 0) {
+                if (m_error != 0 && !m_abort.load(std::memory_order_relaxed))
+                    return produced > 0 ? produced : -1;
+                break;
+            }
         }
         const int take = qMin(frames - produced, m_stageFrames - m_stageOffset);
         std::memcpy(out + size_t(produced) * m_outChannels,
@@ -385,6 +394,7 @@ bool FfmpegDecoder::seekTo(qint64 ms)
         av_packet_unref(m_pkt);
     m_stageFrames = m_stageOffset = 0;
     m_eof = false;
+    m_error = 0;
     m_skipUntilMs = double(target);
     m_lastPtsMs = double(target);
     return true;

@@ -392,6 +392,18 @@ Rectangle {
             iconSize: Style.texticonH
             onClicked: Playback.togglePlay()
             tipText: Playback.inplay ? "暂停" : "播放"
+            iconOpacity: Playback.isLoading ? 0 : 1
+            Behavior on iconOpacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            AnimatedImage {
+                x: 12
+                y: 12
+                width: 22
+                height: 22
+                source: Options.darkis ? "qrc:/QueMusic/resources/loader-dark.gif" : "qrc:/QueMusic/resources/loader-light.gif"
+                playing: Playback.isLoading
+                visible: opacity !== 0
+                opacity: 1 - parent.iconOpacity
+            }
         }
         SButton {
             iconCharacter: "\uf0d9"

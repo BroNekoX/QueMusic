@@ -91,12 +91,12 @@ QVariant DownloadManager::data(const QModelIndex &index, int role) const
     case ProgressRole:    return task.progress;
     case StatusRole:      return static_cast<int>(task.status);
     case ErrorStringRole: return task.errorString;
-    // QListView-compatible aliases
-    case TitleRole:       return task.fileName;
-    case ArtistRole:      return task.filePath;
-    case CoverRole:       return QString();
-    case DurationRole:    return 0;
-    case HashRole:        return task.id;
+    // QListView 兼容别名：优先用真实元数据，缺失时才退回文件名
+    case TitleRole:       return task.title.isEmpty() ? task.fileName : task.title;
+    case ArtistRole:      return task.artist;
+    case CoverRole:       return task.cover;
+    case DurationRole:    return task.duration;
+    case HashRole:        return task.hash;
     default:              return {};
     }
 }
@@ -278,6 +278,8 @@ void DownloadManager::startNextTask()
     }
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
+    // 队列是严格串行的：没有空闲超时，一个卡死的 CDN 会让所有下载永久停摆
+    request.setTransferTimeout(15000);
     m_reply = m_manager->get(request);
 
     connect(m_reply, &QNetworkReply::readyRead, this, &DownloadManager::onReadyRead);
@@ -366,9 +368,33 @@ void DownloadManager::writeMetadata(const DownloadTask &task)
         qWarning() << "[download] 无法写入元数据文件:" << jsonPath;
         return;
     }
-    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (f.write(payload) != payload.size())
+        qWarning() << "[download] 元数据写入不完整:" << jsonPath;
 }
 
+
+void DownloadManager::failCurrentTask(const QString &message)
+{
+    const int idx = findTaskById(m_currentTaskId);
+    if (idx < 0)
+        return;
+
+    DownloadTask &task = m_tasks[idx];
+    task.status = DownloadTask::Error;
+    task.errorString = message;
+
+    const QModelIndex mi = index(idx);
+    emit dataChanged(mi, mi, { StatusRole, ErrorStringRole });
+    emit completedCountChanged();
+
+    if (m_file) {
+        m_file->close();
+        m_file->remove();
+        m_file->deleteLater();
+        m_file = nullptr;
+    }
+}
 
 void DownloadManager::onReadyRead()
 {
@@ -376,7 +402,15 @@ void DownloadManager::onReadyRead()
     auto *reply = qobject_cast<QNetworkReply *>(sender());
     if (!reply || reply != m_reply || !m_file)
         return;
-    m_file->write(reply->readAll());
+
+    const QByteArray chunk = reply->readAll();
+    if (chunk.isEmpty())
+        return;
+    // 短写（磁盘满 / 权限 / 设备被拔出）必须让任务失败，否则会留下截断文件还标记完成
+    if (m_file->write(chunk) != chunk.size()) {
+        failCurrentTask(tr("写入失败：%1").arg(m_file->errorString()));
+        reply->abort();
+    }
 }
 
 void DownloadManager::onFinished()
@@ -448,24 +482,6 @@ void DownloadManager::onErrorOccurred(QNetworkReply::NetworkError code)
     auto *reply = qobject_cast<QNetworkReply *>(sender());
     if (!reply || reply != m_reply) return;
 
-    int taskId = m_currentTaskId;
-    int idx = findTaskById(taskId);
-    if (idx < 0) return;
-
-    DownloadTask &task = m_tasks[idx];
-    task.status = DownloadTask::Error;
-    task.errorString = reply->errorString();
-
-    QModelIndex mi = index(idx);
-    emit dataChanged(mi, mi, { StatusRole, ErrorStringRole });
-    emit completedCountChanged();
-
-    if (m_file) {
-        m_file->close();
-        m_file->remove();
-        m_file->deleteLater();
-        m_file = nullptr;
-    }
-
     // m_currentTaskId 会在 onFinished 中被清除
+    failCurrentTask(reply->errorString());
 }

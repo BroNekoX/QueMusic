@@ -53,13 +53,13 @@ ListView {
         if (atYEnd && !MusicApi.loadState && count !== 0) ended();
     }
 
-    // 行取值：在线模型用 hash/title/artist，收藏模型用 id/favId/…
+    // 行取值：先认在线模型的 hash，再认本地模型的 songId / path / fileUrl
     function itemAt(i: int): var { return view.model && i >= 0 ? view.model.get(i) : null }
     function keyOf(it: var): string {
-        return it ? (it.hash || it.favId || it.path || it.fileUrl || it.id || "") : ""
+        return it ? (it.hash || it.songId || it.path || it.fileUrl || it.id || "") : ""
     }
     function titleOf(it: var): string { return it ? (it.title || it.name || "") : "" }
-    function artistOf(it: var): string { return it ? (it.artist || it.singer || "") : "" }
+    function artistOf(it: var): string { return it ? (it.artist || "") : "" }
     function coverOf(it: var): string {
         const s = it && it.cover ? String(it.cover).replace("{size}", "256") : ""
         return s
@@ -97,12 +97,12 @@ ListView {
         const it = itemAt(i)
         const key = keyOf(it)
         if (!key) return
-        const row = { name: titleOf(it), path: key, songer: artistOf(it), source: sourceOf(it) }
+        const row = { name: titleOf(it), path: key, artist: artistOf(it), source: sourceOf(it) }
         if (next) {
-            Playback.playNext(row.name, row.path, row.songer, row.source)
+            Playback.playNext(row.name, row.path, row.artist, row.source)
             Options.warned("已设为下一首播放", 1)
         } else {
-            Options.warned(Playback.enqueue(row.name, row.path, row.songer, row.source) ? "已加入播放列表" : "已在播放列表中", 1)
+            Options.warned(Playback.enqueue(row.name, row.path, row.artist, row.source) ? "已加入播放列表" : "已在播放列表中", 1)
         }
     }
     function download(i: int): void {
@@ -290,7 +290,7 @@ ListView {
 
         readonly property string rowKey: {
             const m = listDel.model
-            return m ? (m.hash || m.favId || m.path || m.fileUrl || m.id || "") : ""
+            return m ? (m.hash || m.songId || m.path || m.fileUrl || m.id || "") : ""
         }
         readonly property int paytype: listDel.model && listDel.model.paytype !== undefined
                                        ? listDel.model.paytype : 0
