@@ -182,6 +182,7 @@ Rectangle {
                 height: 50
                 fillMode: Image.PreserveAspectCrop
                 visible: false
+                asynchronous: true
                 cache: Config.picCache
                 source: Playback.player.urlStr
                 sourceSize: Qt.size(64, 64)

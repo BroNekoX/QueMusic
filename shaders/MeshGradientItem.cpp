@@ -254,7 +254,14 @@ MeshGradientItem::MeshGradientItem(QQuickItem *parent)
         QtConcurrent::run([data] { return decodeCover(QImage::fromData(data)); })
             .then(this, [this](const QImage &img) { applyCover(img); });
     });
-    connect(this, &QQuickItem::windowChanged, this, [this] { syncTimer(); });
+    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *win) {
+        disconnect(m_windowVisibilityConn);
+        if (win) {
+            m_windowVisibilityConn = connect(win, &QWindow::visibilityChanged,
+                                             this, [this] { syncTimer(); });
+        }
+        syncTimer();
+    });
 }
 
 void MeshGradientItem::setCoverUrl(const QUrl &url)
@@ -357,7 +364,10 @@ void MeshGradientItem::itemChange(ItemChange change, const ItemChangeData &data)
 
 void MeshGradientItem::syncTimer()
 {
-    const bool run = m_animating && isVisible() && window();
+    QQuickWindow *win = window();
+    const bool visibleWin = win && win->visibility() != QWindow::Minimized
+                            && win->visibility() != QWindow::Hidden;
+    const bool run = m_animating && isVisible() && visibleWin;
     if (run && !m_timer.isActive()) {
         m_elapsed.restart();
         m_timer.start();

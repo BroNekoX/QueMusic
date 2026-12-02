@@ -100,6 +100,7 @@ private:
     QNetworkAccessManager *m_network;
     QTimer m_timer;
     QElapsedTimer m_elapsed;
+    QMetaObject::Connection m_windowVisibilityConn;
 };
 
 #endif // MESHGRADIENTITEM_H
