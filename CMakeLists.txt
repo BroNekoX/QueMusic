@@ -274,6 +274,12 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/MvProxy.cpp
         cpp/MvProxy.h
         cpp/daemon/ProcessMode.h
+        cpp/daemon/DaemonHost.cpp
+        cpp/daemon/DaemonHost.h
+        cpp/daemon/PlaybackRpcHandler.cpp
+        cpp/daemon/PlaybackRpcHandler.h
+        cpp/daemon/ApiRpcHandler.cpp
+        cpp/daemon/ApiRpcHandler.h
         cpp/ipc/IpcProtocol.cpp
         cpp/ipc/IpcProtocol.h
         cpp/ipc/IpcServer.cpp
