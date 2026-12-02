@@ -24,6 +24,8 @@
 #include "widgets/AppSettings.h"
 #include "cpp/platform/WindowsAppIdentity.h"
 #include "cpp/playback/Playback.h"
+#include "cpp/daemon/ProcessMode.h"
+#include "cpp/ipc/IpcProtocol.h"
 #include "api/MusicApiService.h"
 #include <QWKQuick/qwkquickglobal.h>
 
@@ -68,15 +70,17 @@ static void setupApplicationMetadata(QApplication &application)
 
 int main(int argc, char *argv[])
 {
-    bool selfCheckMode = false;
-    for (int i = 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--self-check") == 0) {
-            selfCheckMode = true;
-            break;
-        }
+    const LaunchOptions launch = parseLaunchOptions(argc, argv);
+
+    if (launch.ipcSelfTest) {
+        QCoreApplication app(argc, argv);
+        applyCoreMetadata(app);
+        const bool ok = runIpcSelfTest();
+        qInfo().noquote() << "[ipc-self-test]" << (ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
     }
 
-    if (selfCheckMode) {
+    if (launch.selfCheck) {
         QCoreApplication app(argc, argv);
         applyCoreMetadata(app);
 

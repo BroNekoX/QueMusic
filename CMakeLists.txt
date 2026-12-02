@@ -273,6 +273,15 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/LogManager.h
         cpp/MvProxy.cpp
         cpp/MvProxy.h
+        cpp/daemon/ProcessMode.h
+        cpp/ipc/IpcProtocol.cpp
+        cpp/ipc/IpcProtocol.h
+        cpp/ipc/IpcServer.cpp
+        cpp/ipc/IpcServer.h
+        cpp/ipc/IpcClient.cpp
+        cpp/ipc/IpcClient.h
+        cpp/ipc/SpectrumShm.cpp
+        cpp/ipc/SpectrumShm.h
         widgets/App.cpp
         widgets/App.h
         ${QUE_MUSIC_MEDIA_SOURCES}
