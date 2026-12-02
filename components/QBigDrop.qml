@@ -26,9 +26,10 @@ Rectangle {
             width: root.singleWidth
             color: root.choice === index ? Theme.themeColor : Theme.primaryColor
             border.width: 2
-            border.color: Theme.secondaryColor
+            border.color: root.choice === index ? Theme.themeColor : Theme.secondaryColor
             radius: Style.labelRadius
             Behavior on color { ColorAnimation { duration: 80 } }
+            Behavior on border.color { ColorAnimation { duration: 80 } }
             x: index * (root.singleWidth + 16) + 8
 
             Rectangle {

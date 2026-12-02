@@ -72,7 +72,9 @@ Popup {
                     color: Desktop.playerMode === index ? Theme.themeColor : Theme.primaryColor
                     height: 56
                     border.width: 2
-                    border.color: Theme.sideColor
+                    border.color: Desktop.playerMode === index ? Theme.themeColor : Theme.sideColor
+                    Behavior on color { ColorAnimation { duration: 80 } }
+                    Behavior on border.color { ColorAnimation { duration: 80 } }
                     Rectangle {
                         radius: parent.radius
                         anchors.fill: parent

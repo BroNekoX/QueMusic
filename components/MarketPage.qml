@@ -77,7 +77,9 @@ Item {
                 radius: 15
                 color: chip.active ? Theme.themeColor : Theme.primaryColor
                 border.width: 1
-                border.color: Theme.sideColor
+                border.color: chip.active ? Theme.themeColor : Theme.sideColor
+                Behavior on color { ColorAnimation { duration: 80 } }
+                Behavior on border.color { ColorAnimation { duration: 80 } }
 
                 Text {
                     id: chipLabel
