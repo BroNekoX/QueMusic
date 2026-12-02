@@ -12,6 +12,15 @@ namespace MacAppLifecycle
 // 其余委托方法原样转发给 Qt 原有 delegate。
 bool installDelegate(std::function<void()> reopen, std::function<void()> quit);
 
+// Dock 图标与运行圆点可见性（saypick 同款，Regular ↔ Accessory 动态切换）：
+// - visible=true：NSApplicationActivationPolicyRegular——恢复 Dock 图标与运行圆点，
+//   并在应用未激活时主动激活（须在显示主窗口之前调用，否则 Accessory 形态的窗口
+//   无法成为关键窗口；策略未变也不早退，确保后台拉起的应用也能可靠激活）。
+// - visible=false：NSApplicationActivationPolicyAccessory——隐藏 Dock 图标与运行圆点，
+//   仅保留菜单栏托盘图标（须在主窗口销毁之后且托盘可用时调用；未来 --daemon 模式也可
+//   在启动阶段直接调用）。
+bool setDockIconVisible(bool visible);
+
 // 激活应用（从后台 / 托盘 / 程序坞恢复主窗口时把窗口可靠带到前台）
 void activateApplication();
 } // namespace MacAppLifecycle

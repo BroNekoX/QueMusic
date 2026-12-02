@@ -126,10 +126,10 @@ QString App::mediaControlsName() const
 void App::requestClose()
 {
 #if defined(Q_OS_MACOS)
-    // macOS 惯例（Finder/Music/Spotify 同款）：红色关闭按钮只收起窗口，音乐
-    // 继续播放、应用保持常驻；点 Dock 图标重开（MacAppLifecycle reopen 代理），
-    // Cmd+Q / Dock 右键「退出」才真正退出（quit()）。托盘/菜单栏图标不可用时
-    // 退回旧行为（直接退出），保证应用仍有入口。
+    // macOS：红色关闭按钮收起主窗口到菜单栏托盘并切为 Accessory（撤掉 Dock 图标
+    // 与运行圆点，音乐继续播放）；点击菜单栏托盘（或点击固定在 Dock 的图标 / Spotlight
+    // 重开，经 MacAppLifecycle reopen 代理）切回 Regular 并恢复主窗口；Cmd+Q 或
+    // 托盘「退出」才真正退出。托盘不可用时直接退出，避免失去恢复入口。
     if (trayAvailable()) {
         QTimer::singleShot(0, this, &App::collapseToTray);
         return;
@@ -146,18 +146,22 @@ void App::requestClose()
 
 void App::showMainWindow()
 {
+    if (m_quitting)
+        return;
     if (m_collapsing) {
         m_showPending = true;
         return;
     }
     if (m_window) {
+#if defined(Q_OS_MACOS)
+        // 主窗口可见即恢复常规应用形态（Dock 图标回归并激活应用）
+        MacAppLifecycle::setDockIconVisible(true);
+#endif
         if (!m_window->isVisible() || m_window->visibility() == QWindow::Minimized)
             m_window->showNormal();
         m_window->raise();
         m_window->requestActivate();
 #if defined(Q_OS_MACOS)
-        // 托盘/Dock 重开路径：应用处于后台时 requestActivate 可能只高亮窗口
-        // 而不把应用带到前台，补一次应用级激活（saypick 的 activate 同款）。
         MacAppLifecycle::activateApplication();
 #endif
         return;
@@ -190,6 +194,10 @@ void App::showMainWindow()
     connect(m_window, &QWindow::widthChanged, this, trackGeometry);
     connect(m_window, &QWindow::heightChanged, this, trackGeometry);
 
+#if defined(Q_OS_MACOS)
+    // 先切回 Regular 再显示：Accessory 形态下主窗口无法成为关键窗口
+    MacAppLifecycle::setDockIconVisible(true);
+#endif
     if (m_restoreVisibility == QWindow::Maximized)
         m_window->showMaximized();
     else if (m_restoreVisibility == QWindow::FullScreen)
@@ -249,7 +257,14 @@ void App::collapseToTray()
         if (m_showPending) {
             m_showPending = false;
             QTimer::singleShot(0, this, &App::showMainWindow);
+            return;
         }
+#if defined(Q_OS_MACOS)
+        // 主窗口已销毁且托盘常驻：撤掉 macOS Dock 图标与运行圆点（Accessory），
+        // 菜单栏托盘成为唯一入口；桌面歌词/迷你播放器等浮窗不受影响。
+        if (!m_quitting && !m_window && trayAvailable())
+            MacAppLifecycle::setDockIconVisible(false);
+#endif
         QTimer::singleShot(0, this, &App::trimMemory);
         QTimer::singleShot(5000, this, [this] {
             if (!m_window && !m_collapsing)

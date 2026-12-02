@@ -82,6 +82,23 @@ bool installDelegate(std::function<void()> reopen, std::function<void()> quit)
     return true;
 }
 
+bool setDockIconVisible(bool visible)
+{
+    if (!NSApp)
+        return false;
+    const NSApplicationActivationPolicy policy = visible
+        ? NSApplicationActivationPolicyRegular
+        : NSApplicationActivationPolicyAccessory;
+    if (NSApp.activationPolicy != policy
+        && [NSApp setActivationPolicy:policy] != YES)
+        return false;
+    // 策略未变也不早退：主窗口显示路径上只要应用未激活就补一次强制自激活
+    // （后台/终端拉起的进程系统不会自动激活，协作式 [NSApp activate] 会被搁置）。
+    if (visible && !NSApp.isActive)
+        activateApplication();
+    return true;
+}
+
 void activateApplication()
 {
     if (!NSApp)
