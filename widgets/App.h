@@ -23,6 +23,7 @@ class App final : public QObject
     Q_PROPERTY(bool mediaControlsAvailable READ mediaControlsAvailable NOTIFY mediaControlsAvailableChanged FINAL)
     Q_PROPERTY(bool mediaControlsEnabled READ mediaControlsEnabled WRITE setMediaControlsEnabled NOTIFY mediaControlsEnabledChanged FINAL)
     Q_PROPERTY(QString mediaControlsName READ mediaControlsName CONSTANT FINAL)
+    Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT FINAL)
 
 public:
     static App *create(QQmlEngine *engine, QJSEngine *);
@@ -32,6 +33,7 @@ public:
     bool mediaControlsEnabled() const;
     void setMediaControlsEnabled(bool on);
     QString mediaControlsName() const;
+    QString qtVersion() const { return QString::fromLatin1(qVersion()); }
 
     Q_INVOKABLE void requestClose();
     Q_INVOKABLE void showMainWindow();

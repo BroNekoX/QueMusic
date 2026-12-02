@@ -1,6 +1,6 @@
 # FFmpeg —— 音频后端的解码层（libavformat/libavcodec/libavutil/libswresample）
 #
-# 采用 Qt 6.10.3 自带的 FFmpeg 7.1.3（LGPL-2.1-or-later，动态链接，详见 THIRD_PARTY_NOTICES.md）。
+# 采用 Qt 6.12.1 自带的 FFmpeg 9.0.2（LGPL-2.1-or-later，动态链接，详见 THIRD_PARTY_NOTICES.md）。
 # 目录约定：<repo>/ffmpeg/{include,lib} 随仓库提供（运行库 dll 取 Qt 自带，构建无需联网下载）。
 # 也可用 -DQUEMUSIC_FFMPEG_ROOT=<prefix> 指定，或安装系统开发包让 pkg-config 找到。
 #
@@ -47,19 +47,19 @@ if((WIN32 OR _qm_ffmpeg_root_explicit) AND EXISTS "${QUEMUSIC_FFMPEG_ROOT}/inclu
     return()
 endif()
 
-# ---- Linux / macOS：用官方 Qt 包里自带的那套 FFmpeg（FFmpeg 7.1.3）----
+# ---- Linux / macOS：用官方 Qt 包里自带的那套 FFmpeg（FFmpeg 9.0.2）----
 # 官方 Qt 包会随 QtMultimedia 一起装 libavcodec/libavformat/libavutil/libswresample
-# 的动态库（Linux: libavcodec.so.61.*；macOS: libavcodec.61.dylib），但只给动态库、
+# 的动态库（Linux: libavcodec.so.63.*；macOS: libavcodec.63.dylib），但只给动态库、
 # 不给公共头文件与 .pc，所以既走不了 pkg-config，也不能像 Windows 那样用导入库。
-# 仓库里 ffmpeg/include 恰好是同一版本（libavcodec 61）的公共头文件，直接与之配对：
+# 仓库里 ffmpeg/include 恰好是同一版本（libavcodec 63）的公共头文件，直接与之配对：
 #   * 与 Windows 那份同源，不会有 ABI 漂移；
-#   * 「装了 Qt 6.10+」就等于有 FFmpeg 7.1.3，运行环境不必再单独装 ffmpeg。
+#   * 「装了 Qt 6.12+」就等于有 FFmpeg 9.0.2，运行环境不必再单独装 ffmpeg。
 #
 # 启用条件（刻意分开，避免影响既有的 Linux 构建习惯）：
 #   * macOS：默认启用。那边没有可用的系统 ffmpeg 开发包，brew 装 ffmpeg 又会拖一堆
 #     依赖链，Qt 自带这套是唯一干净的选择。
 #   * Linux：**默认关闭**，维持原行为「系统 libav*-dev + pkg-config」。
-#     需要「只要求用户有 Qt 6.10+」这条约定时才显式打开：
+#     需要「只要求用户有 Qt 6.12+」这条约定时才显式打开：
 #         cmake -B build -DQUEMUSIC_FFMPEG_USE_QT=ON ..
 #     （tar 便携包流程就是这么打开的；AppImage 流程保持默认，不动。）
 option(QUEMUSIC_FFMPEG_USE_QT "优先用 Qt 自带的 FFmpeg（Linux；macOS 恒为启用）" OFF)

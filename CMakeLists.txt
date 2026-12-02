@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22)
 
 project(QueMusic VERSION 0.8.1 LANGUAGES CXX)
 
@@ -24,7 +24,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Network Multimedia Concurrent Sql ShaderTools Widgets)
+# 最低 Qt 6.11（音频输出使用 QAudioSink::start(Callback) 实时回调，6.11+ 公开 API）；
+# 正式发布基线为 Qt 6.12.1（支持 setNativePeriodFrameCount，随包 FFmpeg 9.0.2 / libavcodec 63）
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Qml Quick Network Multimedia Concurrent Sql ShaderTools Widgets)
 
 if(COMMAND qt_policy)
     qt_policy(SET QTP0001 OLD)
