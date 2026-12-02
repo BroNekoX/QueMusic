@@ -110,7 +110,6 @@ Window {
 
     onClosing: (close) => {
         close.accepted = false;
-        Playback.coverHelper.clearCache();
         App.requestClose();
     }
 
@@ -417,7 +416,7 @@ Window {
             height: parent.height
             visible: false
             asynchronous: true
-            //sourceSize: Qt.size(width, height)
+            sourceSize: Qt.size(Math.max(1, width), Math.max(1, height))
             fillMode: Image.PreserveAspectCrop
         }
 

@@ -20,6 +20,7 @@
 #include "PlaybackCoordinator.h"
 #include "QualityHashCache.h"
 #include "SelfCheck.h"
+#include "daemon/ProcessMode.h"
 #include "playback/Playback.h"
 #include "sources/ScriptSourceHost.h"
 
@@ -92,14 +93,16 @@ MusicApiService::MusicApiService(QObject *parent)
 {
     m_qualityCache = std::make_unique<QualityHashCache>(this);
     m_localMedia = std::make_unique<LocalMedia>(this);
-    m_mvProxy = std::make_unique<MvProxy>(this);
+    if (!isDaemon())
+        m_mvProxy = std::make_unique<MvProxy>(this);
     m_kugou = std::make_unique<KugouApi>(this);
     m_netease = std::make_unique<NeteaseCloudApi>(this);
     m_bilibili = std::make_unique<BilibiliApi>(this);
     m_qq = std::make_unique<QQMusicApi>(this);
     m_spotify = std::make_unique<SpotifyApi>(this);
     m_apple = std::make_unique<AppleMusicApi>(this);
-    m_scripts = std::make_unique<ScriptSourceHost>(this);
+    if (!isUiClient())
+        m_scripts = std::make_unique<ScriptSourceHost>(this);
 
     OnlineModels models;
     models.searchResults = &m_searchSongsResults;
@@ -137,11 +140,13 @@ MusicApiService::MusicApiService(QObject *parent)
     connect(m_qq.get(), &QQMusicApi::resultReady, this, &MusicApiService::handleResult);
     connect(m_spotify.get(), &SpotifyApi::resultReady, this, &MusicApiService::handleResult);
     connect(m_apple.get(), &AppleMusicApi::resultReady, this, &MusicApiService::handleResult);
-    connect(m_scripts.get(), &ScriptSourceHost::resultReady, this, &MusicApiService::handleResult);
-    connect(m_scripts.get(), &ScriptSourceHost::pluginsChanged, this, [this] {
-        rebuildSources();
-        refreshSourcePlugins();
-    });
+    if (m_scripts) {
+        connect(m_scripts.get(), &ScriptSourceHost::resultReady, this, &MusicApiService::handleResult);
+        connect(m_scripts.get(), &ScriptSourceHost::pluginsChanged, this, [this] {
+            rebuildSources();
+            refreshSourcePlugins();
+        });
+    }
 
     connect(m_router.get(), &ApiResultRouter::commentsHasMoreChanged, this,
             &MusicApiService::setCommentsHasMore);
@@ -232,9 +237,11 @@ MusicApiService::MusicApiService(QObject *parent)
     const QString sourcesDir = appConfigPath() + "/QueMusic/sources";
     m_sourcesDir = sourcesDir;
     QDir().mkpath(sourcesDir);
-    m_scripts->setPluginDir(sourcesDir);
+    if (m_scripts)
+        m_scripts->setPluginDir(sourcesDir);
     rebuildSources();
-    m_scripts->reload();
+    if (m_scripts)
+        m_scripts->reload();
     refreshCredentials();
 
     m_requestWatchdog.setSingleShot(true);
@@ -461,6 +468,9 @@ void MusicApiService::rebuildPluginMappings()
         m_registry.unmap(id);
     m_pluginSourceIds.clear();
 
+    if (!m_scripts)
+        return;
+
     const QVariantList plugins = m_scripts->plugins();
     m_pluginSourceIds.reserve(plugins.size());
     for (const QVariant &entry : plugins) {
@@ -473,7 +483,8 @@ void MusicApiService::rebuildPluginMappings()
 
 void MusicApiService::reloadSources()
 {
-    m_scripts->reload();
+    if (m_scripts)
+        m_scripts->reload();
 }
 
 void MusicApiService::send(const QString &action, const QVariantMap &args, int source,
@@ -840,7 +851,7 @@ void MusicApiService::refreshSourcePlugins()
 {
     m_sourcePluginList.clear();
     QList<int> ids;
-    const QVariantList plugins = m_scripts->plugins();
+    const QVariantList plugins = m_scripts ? m_scripts->plugins() : QVariantList();
     m_sourcePluginList.reserve(plugins.size());
     for (const QVariant &entry : plugins) {
         QVariantMap map = entry.toMap();
@@ -870,13 +881,14 @@ QString MusicApiService::importSourcePlugin(const QUrl &path)
     QFile::remove(dest);
     if (!QFile::copy(info.absoluteFilePath(), dest))
         return QStringLiteral("导入失败");
-    m_scripts->reload();
+    if (m_scripts)
+        m_scripts->reload();
     return QString();
 }
 
 QString MusicApiService::removeSourcePlugin(int id)
 {
-    const QVariantList plugins = m_scripts->plugins();
+    const QVariantList plugins = m_scripts ? m_scripts->plugins() : QVariantList();
     for (const QVariant &entry : plugins) {
         const QVariantMap map = entry.toMap();
         if (map.value("id").toInt() != id)
@@ -885,7 +897,8 @@ QString MusicApiService::removeSourcePlugin(int id)
         if (!QFile::remove(file))
             return QStringLiteral("删除失败");
         AppSettings::remove(QStringLiteral("Plugins/source"), QString::number(id));
-        m_scripts->reload();
+        if (m_scripts)
+            m_scripts->reload();
         return QString();
     }
     return QStringLiteral("插件不存在");
