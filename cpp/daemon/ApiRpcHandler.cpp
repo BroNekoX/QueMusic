@@ -4,6 +4,7 @@
 #include "ApiRpcHandler.h"
 
 #include "AccountManager.h"
+#include "AppSettings.h"
 #include "Config.h"
 #include "DownloadManager.h"
 #include "MusicApiService.h"
@@ -12,9 +13,13 @@
 #include "platform/media/MediaSession.h"
 #include "webdav/WebDavStore.h"
 
+#include <QCborArray>
 #include <QCborValue>
+#include <QColor>
+#include <QList>
 #include <QLocalSocket>
 #include <QMetaObject>
+#include <QMetaType>
 #include <QUrl>
 #include <QVariantMap>
 
@@ -36,8 +41,6 @@ ApiRpcHandler::ApiRpcHandler(MusicApiService *api,
     , m_mediaSession(mediaSession)
 {
     if (m_server) {
-        connect(m_server, &IpcServer::clientConnected,
-                this, &ApiRpcHandler::onClientConnected);
         connect(m_server, &IpcServer::requestReceived,
                 this, &ApiRpcHandler::onRequestReceived);
     }
@@ -141,7 +144,7 @@ void ApiRpcHandler::wireMediaSessionSignals()
             this, &ApiRpcHandler::broadcastMediaControls);
 }
 
-void ApiRpcHandler::onClientConnected(QLocalSocket *client)
+void ApiRpcHandler::sendSnapshots(QLocalSocket *client)
 {
     if (!m_server || !client)
         return;
@@ -314,9 +317,38 @@ void ApiRpcHandler::handleConfigRequest(QLocalSocket *client, qint64 id,
     }
 
     if (method == IpcMethod::ConfigSet) {
+        const QString group = params.value(QStringLiteral("group")).toString();
         const QString key = params.value(QStringLiteral("key")).toString();
         if (key.isEmpty()) {
             respondError(client, id, QStringLiteral("Empty config key"));
+            return;
+        }
+        // 非 Options 分组（如 Style / Plugins）：由 Daemon 独占写 QueMusic.ini，避免多进程写冲突
+        if (!group.isEmpty() && group != QLatin1String("Options")) {
+            if (params.value(QStringLiteral("remove")).toBool(false)) {
+                AppSettings::remove(group, key);
+                AppSettings::sync();
+                respondOk(client, id);
+                return;
+            }
+            if (group == QLatin1String("Style") && key == QLatin1String("colorList")) {
+                qRegisterMetaType<QList<QColor>>("QList<QColor>");
+                QList<QColor> colors;
+                const QCborArray arr = params.value(QStringLiteral("value")).toArray();
+                colors.reserve(arr.size());
+                for (const QCborValue &entry : arr) {
+                    const QColor color(entry.toString());
+                    if (color.isValid())
+                        colors.append(color);
+                }
+                AppSettings::setValue(group, key, QVariant::fromValue(colors));
+                AppSettings::sync();
+                respondOk(client, id);
+                return;
+            }
+            AppSettings::setValue(group, key, params.value(QStringLiteral("value")).toVariant());
+            AppSettings::sync();
+            respondOk(client, id);
             return;
         }
         const bool applied = m_config->applyRemoteValue(key, params.value(QStringLiteral("value")).toVariant());

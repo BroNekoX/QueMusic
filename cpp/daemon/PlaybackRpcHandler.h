@@ -39,6 +39,8 @@ public:
     void shutdown();
     // 清理全部客户端频谱订阅并卸载共享内存回调
     void resetSpectrumSubscribers();
+    // 收到 AppHello 握手后向指定 UI 客户端推送全量初始快照（避免连接瞬间事件丢失竞态）
+    void sendSnapshots(QLocalSocket *client);
 
 private:
     enum AudioDirtyFlag {
@@ -53,7 +55,6 @@ private:
     void wireQueueSignals();
     void wireHistorySignals();
 
-    void onClientConnected(QLocalSocket *client);
     void onClientDisconnected(QLocalSocket *client);
     void onRequestReceived(QLocalSocket *client, qint64 id,
                            const QString &method, const QCborMap &params);

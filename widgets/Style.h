@@ -93,7 +93,7 @@ public: \
         if (m_##NAME == value) \
             return; \
         m_##NAME = value; \
-        AppSettings::set(QStringLiteral("Style"), #NAME, value); \
+        persistStyleOption(#NAME, QVariant::fromValue(value)); \
         emit NAME##Changed(); \
     } \
 private: \
@@ -109,4 +109,5 @@ signals:
 
 private:
     explicit Style(QObject *parent = nullptr);
+    void persistStyleOption(const char *key, const QVariant &value);
 };

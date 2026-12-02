@@ -135,8 +135,6 @@ PlaybackRpcHandler::PlaybackRpcHandler(Playback *playback,
     connect(&m_positionTimer, &QTimer::timeout, this, &PlaybackRpcHandler::broadcastPositionTick);
 
     if (m_server) {
-        connect(m_server, &IpcServer::clientConnected,
-                this, &PlaybackRpcHandler::onClientConnected);
         connect(m_server, &IpcServer::clientDisconnected,
                 this, &PlaybackRpcHandler::onClientDisconnected);
         connect(m_server, &IpcServer::requestReceived,
@@ -353,7 +351,7 @@ void PlaybackRpcHandler::wireHistorySignals()
             this, &PlaybackRpcHandler::onHistoryModelReset);
 }
 
-void PlaybackRpcHandler::onClientConnected(QLocalSocket *client)
+void PlaybackRpcHandler::sendSnapshots(QLocalSocket *client)
 {
     if (!m_server || !client || m_shutdown)
         return;

@@ -1,7 +1,12 @@
 #include "Style.h"
 
 #include "AppFont.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 
+#include <QCborArray>
+#include <QCborValue>
 #include <QQmlEngine>
 #include <QMetaType>
 #include <QCursor>
@@ -63,4 +68,29 @@ Style::Style(QObject *parent)
 void Style::applyGlobalFont()
 {
     AppFont::apply(m_globalFont, m_fontStyle);
+}
+
+void Style::persistStyleOption(const char *key, const QVariant &value)
+{
+    const QString keyStr = QString::fromLatin1(key);
+    if (isUiClient()) {
+        QCborValue cborValue;
+        if (keyStr == QLatin1String("colorList")) {
+            QCborArray arr;
+            const QList<QColor> colors = value.value<QList<QColor>>();
+            for (const QColor &color : colors)
+                arr.append(color.name(QColor::HexArgb));
+            cborValue = arr;
+        } else {
+            cborValue = QCborValue::fromVariant(value);
+        }
+        IpcClient::instance()->notify(IpcMethod::ConfigSet, {
+            {QStringLiteral("group"), QStringLiteral("Style")},
+            {QStringLiteral("key"), keyStr},
+            {QStringLiteral("value"), cborValue}
+        });
+        return;
+    }
+
+    AppSettings::setValue(QStringLiteral("Style"), keyStr, value);
 }

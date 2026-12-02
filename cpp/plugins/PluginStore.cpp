@@ -5,6 +5,9 @@
 #include "plugins/ZipReader.h"
 
 #include "AppSettings.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -243,7 +246,10 @@ void PluginStore::recomputeActive()
     for (const QVariant &item : std::as_const(m_functions)) {
         const QVariantMap plugin = item.toMap();
         const QString id = plugin.value(QStringLiteral("id")).toString();
-        if (!AppSettings::value(QStringLiteral("Plugins/function"), id, true).toBool())
+        const bool enabled = m_enabledOverrides.contains(id)
+                                 ? m_enabledOverrides.value(id)
+                                 : AppSettings::value(QStringLiteral("Plugins/function"), id, true).toBool();
+        if (!enabled)
             continue;
         m_enabled << id;
         m_active << item;
@@ -289,8 +295,17 @@ void PluginStore::setEnabled(const QString &id, bool on)
 {
     if (id.isEmpty() || !m_byId.contains(id) || m_enabled.contains(id) == on)
         return;
-    AppSettings::setValue(QStringLiteral("Plugins/function"), id, on);
-    AppSettings::sync();
+    if (isUiClient()) {
+        m_enabledOverrides.insert(id, on);
+        IpcClient::instance()->notify(IpcMethod::ConfigSet, {
+            {QStringLiteral("group"), QStringLiteral("Plugins/function")},
+            {QStringLiteral("key"), id},
+            {QStringLiteral("value"), on}
+        });
+    } else {
+        AppSettings::setValue(QStringLiteral("Plugins/function"), id, on);
+        AppSettings::sync();
+    }
     recomputeActive();
     emit enabledChanged();
 }
@@ -302,8 +317,16 @@ void PluginStore::selectLyrics(const QString &id)
         return;
     m_lyricsId = id;
     refreshLyrics();
-    AppSettings::setValue(QStringLiteral("Plugins"), QStringLiteral("lyrics"), id);
-    AppSettings::sync();
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::ConfigSet, {
+            {QStringLiteral("group"), QStringLiteral("Plugins")},
+            {QStringLiteral("key"), QStringLiteral("lyrics")},
+            {QStringLiteral("value"), id}
+        });
+    } else {
+        AppSettings::setValue(QStringLiteral("Plugins"), QStringLiteral("lyrics"), id);
+        AppSettings::sync();
+    }
     emit lyricsChanged();
 }
 
@@ -401,12 +424,29 @@ QString PluginStore::remove(const QString &id)
     if (path.isEmpty() || !QDir(path).removeRecursively())
         return QStringLiteral("删除插件目录失败");
 
-    if (m_lyricsId == id) {
-        m_lyricsId = kDefaultLyrics;
-        AppSettings::setValue(QStringLiteral("Plugins"), QStringLiteral("lyrics"), m_lyricsId);
+    if (isUiClient()) {
+        if (m_lyricsId == id) {
+            m_lyricsId = kDefaultLyrics;
+            IpcClient::instance()->notify(IpcMethod::ConfigSet, {
+                {QStringLiteral("group"), QStringLiteral("Plugins")},
+                {QStringLiteral("key"), QStringLiteral("lyrics")},
+                {QStringLiteral("value"), m_lyricsId}
+            });
+        }
+        m_enabledOverrides.remove(id);
+        IpcClient::instance()->notify(IpcMethod::ConfigSet, {
+            {QStringLiteral("group"), QStringLiteral("Plugins/function")},
+            {QStringLiteral("key"), id},
+            {QStringLiteral("remove"), true}
+        });
+    } else {
+        if (m_lyricsId == id) {
+            m_lyricsId = kDefaultLyrics;
+            AppSettings::setValue(QStringLiteral("Plugins"), QStringLiteral("lyrics"), m_lyricsId);
+        }
+        AppSettings::remove(QStringLiteral("Plugins/function"), id);
+        AppSettings::sync();
     }
-    AppSettings::remove(QStringLiteral("Plugins/function"), id);
-    AppSettings::sync();
     rescan();
     return {};
 }

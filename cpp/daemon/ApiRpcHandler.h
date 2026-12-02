@@ -34,6 +34,8 @@ public:
     ~ApiRpcHandler() override = default;
 
     void setMediaSession(MediaSession *mediaSession);
+    // 收到 AppHello 握手后向指定 UI 客户端推送配置/下载/音源/歌词/WebDAV/媒体控制快照
+    void sendSnapshots(QLocalSocket *client);
 
 private:
     void wireApiSignals();
@@ -43,7 +45,6 @@ private:
     void wireConfigSignals();
     void wireMediaSessionSignals();
 
-    void onClientConnected(QLocalSocket *client);
     void onRequestReceived(QLocalSocket *client, qint64 id,
                            const QString &method, const QCborMap &params);
 

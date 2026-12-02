@@ -23,4 +23,9 @@ bool setDockIconVisible(bool visible);
 
 // 激活应用（从后台 / 托盘 / 程序坞恢复主窗口时把窗口可靠带到前台）
 void activateApplication();
+
+// 向 NSApp 投递合成 ApplicationDefined 事件以唤醒 -[NSApplication run]：
+// 在无窗口 Accessory 进程里从 CFRunLoopSource（如 IPC / QTimer / QueuedConnection）调用
+// QCoreApplication::quit()/exit() 时，AppKit 的 [NSApp stop:] 只有在消费一个 NSEvent 后才退出。
+void wakeEventLoop();
 } // namespace MacAppLifecycle

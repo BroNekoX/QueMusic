@@ -46,6 +46,9 @@ private:
     void initTray();
     void initMediaSession();
     void saveLastSong();
+    void playStartupFile(const QString &startupFile);
+    void handleAppHello(QLocalSocket *client, qint64 id, const QCborMap &params);
+    bool hasActiveUiClient() const;
     void onClientConnected(QLocalSocket *client);
     void onClientDisconnected(QLocalSocket *client);
     void onRequestReceived(QLocalSocket *client, qint64 id,
@@ -69,7 +72,9 @@ private:
     ApiRpcHandler *m_apiRpc = nullptr;
 
     QTimer m_heartbeatTimer;
+    QSet<QLocalSocket *> m_uiClients;
     QSet<QLocalSocket *> m_gracefulClosingClients;
     bool m_started = false;
     bool m_quitting = false;
+    bool m_trayTipShown = false;
 };

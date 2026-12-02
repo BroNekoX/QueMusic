@@ -23,14 +23,38 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QLocalSocket>
 #include <QMetaObject>
 #include <QProcess>
+#include <QStringList>
+#include <QUrl>
+
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(Q_OS_MACOS)
+#include "platform/mac/MacAppLifecycle.h"
+#endif
 
 namespace {
 
 constexpr int kClientQuitWaitMs = 1500;
 constexpr int kHeartbeatIntervalMs = 15000;
+
+const QStringList &audioExtensions()
+{
+    static const QStringList extensions = {
+        QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("wav"),
+        QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("ogg"),
+        QStringLiteral("oga"), QStringLiteral("opus"), QStringLiteral("ape"),
+        QStringLiteral("wma"), QStringLiteral("aiff"), QStringLiteral("aif"),
+        QStringLiteral("mka")
+    };
+    return extensions;
+}
 
 } // namespace
 
@@ -140,19 +164,38 @@ void DaemonHost::initTray()
     updateTray();
 }
 
+bool DaemonHost::hasActiveUiClient() const
+{
+    for (QLocalSocket *client : m_uiClients) {
+        if (client && !m_gracefulClosingClients.contains(client))
+            return true;
+    }
+    return false;
+}
+
 void DaemonHost::showUi()
 {
     if (m_quitting)
         return;
 
-    if (m_server && m_server->clientCount() > 0) {
-        m_server->broadcastEvent(IpcEvent::AppRaise);
+    if (m_server && hasActiveUiClient()) {
+        for (QLocalSocket *client : std::as_const(m_uiClients)) {
+            if (client && !m_gracefulClosingClients.contains(client))
+                m_server->sendEvent(client, IpcEvent::AppRaise);
+        }
         return;
     }
 
     const QString exe = QCoreApplication::applicationFilePath();
-    if (!QProcess::startDetached(exe, {QStringLiteral("--ui")}))
+    qint64 pid = 0;
+    if (!QProcess::startDetached(exe, {QStringLiteral("--ui")}, QString(), &pid)) {
         qWarning() << "[DaemonHost] Failed to launch UI client:" << exe;
+        return;
+    }
+#if defined(Q_OS_WIN)
+    if (pid > 0)
+        AllowSetForegroundWindow(static_cast<DWORD>(pid));
+#endif
 }
 
 void DaemonHost::quitAll()
@@ -162,9 +205,12 @@ void DaemonHost::quitAll()
     m_quitting = true;
     m_heartbeatTimer.stop();
 
-    // 阶段一：通知已连接的 UI 客户端退出，并限时等待其断开（提前断开则立即结束等待）
-    if (m_server && m_server->clientCount() > 0) {
-        m_server->broadcastEvent(IpcEvent::AppQuit);
+    // 阶段一：通知仍在运行的 UI 客户端退出，并限时等待其断开（提前断开则立即结束等待）
+    if (m_server && hasActiveUiClient()) {
+        for (QLocalSocket *client : std::as_const(m_uiClients)) {
+            if (client && !m_gracefulClosingClients.contains(client))
+                m_server->sendEvent(client, IpcEvent::AppQuit);
+        }
 
         QEventLoop waitLoop;
         QTimer timeout;
@@ -173,7 +219,7 @@ void DaemonHost::quitAll()
         const QMetaObject::Connection conn = connect(
             m_server, &IpcServer::clientDisconnected, &waitLoop,
             [this, &waitLoop]() {
-                if (!m_server || m_server->clientCount() == 0)
+                if (!hasActiveUiClient())
                     waitLoop.quit();
             });
         timeout.start(kClientQuitWaitMs);
@@ -203,7 +249,10 @@ void DaemonHost::quitAll()
     if (m_server)
         m_server->stop();
 
-    QCoreApplication::quit();
+    QCoreApplication::exit(0);
+#if defined(Q_OS_MACOS)
+    MacAppLifecycle::wakeEventLoop();
+#endif
 }
 
 void DaemonHost::saveLastSong()
@@ -219,23 +268,65 @@ void DaemonHost::saveLastSong()
     m_config->set_lastSongSource(m_playback->musicSource());
 }
 
-void DaemonHost::onClientConnected(QLocalSocket *client)
+void DaemonHost::playStartupFile(const QString &startupFile)
 {
+    if (startupFile.isEmpty() || !m_playback)
+        return;
+
+    const QFileInfo fi(startupFile);
+    const QString suffix = fi.suffix().toLower();
+    if (!audioExtensions().contains(suffix))
+        return;
+
+    const QString name = QUrl::fromPercentEncoding(fi.fileName().toUtf8());
+    m_playback->playLocalSong(startupFile, name);
+}
+
+void DaemonHost::handleAppHello(QLocalSocket *client, qint64 id, const QCborMap &params)
+{
+    Q_UNUSED(params);
+    if (!m_server || !client)
+        return;
+
+    m_uiClients.insert(client);
     m_gracefulClosingClients.remove(client);
     if (!m_heartbeatTimer.isActive())
         m_heartbeatTimer.start();
-    qInfo() << "[DaemonHost] UI client connected; active clients:"
-            << (m_server ? m_server->clientCount() : 0);
+
+    qInfo() << "[DaemonHost] UI client completed AppHello; active UI clients:" << m_uiClients.size();
+
+    // 先于 AppHello 响应推送全部初始快照：保证 UI 在 call(AppHello) 返回时快照帧均已到达并排队
+    if (m_apiRpc)
+        m_apiRpc->sendSnapshots(client);
+    if (m_playbackRpc)
+        m_playbackRpc->sendSnapshots(client);
+
+    if (id != 0) {
+        m_server->sendResponse(client, id, true, {
+            {QStringLiteral("protocolVersion"), kProtocolVersion},
+            {QStringLiteral("pid"), QCoreApplication::applicationPid()},
+            {QStringLiteral("mode"), QStringLiteral("daemon")},
+            {QStringLiteral("trayAvailable"), m_tray && m_tray->available()},
+            {QStringLiteral("mediaControlsAvailable"), m_mediaSession && m_mediaSession->available()},
+            {QStringLiteral("mediaControlsEnabled"), m_mediaSession && m_mediaSession->enabled()},
+            {QStringLiteral("mediaControlsName"), m_mediaSession ? m_mediaSession->backendName() : QString()}
+        });
+    }
+}
+
+void DaemonHost::onClientConnected(QLocalSocket *client)
+{
+    m_gracefulClosingClients.remove(client);
 }
 
 void DaemonHost::onClientDisconnected(QLocalSocket *client)
 {
+    const bool wasUi = m_uiClients.remove(client);
     const bool graceful = m_quitting || m_gracefulClosingClients.remove(client);
-    const int remaining = m_server ? m_server->clientCount() : 0;
 
-    if (!graceful) {
+    if (wasUi && !graceful) {
         qWarning() << "[DaemonHost] UI client disconnected unexpectedly; keeping playback running";
-        if (remaining == 0) {
+        if (m_uiClients.isEmpty()) {
             if (m_playbackRpc)
                 m_playbackRpc->resetSpectrumSubscribers();
             else
@@ -243,25 +334,18 @@ void DaemonHost::onClientDisconnected(QLocalSocket *client)
         }
     }
 
-    if (remaining == 0)
+    if (m_uiClients.isEmpty())
         m_heartbeatTimer.stop();
 }
 
 void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
                                    const QString &method, const QCborMap &params)
 {
-    Q_UNUSED(params);
     if (!m_server)
         return;
 
     if (method == IpcMethod::AppHello) {
-        if (id != 0) {
-            m_server->sendResponse(client, id, true, {
-                {QStringLiteral("protocolVersion"), kProtocolVersion},
-                {QStringLiteral("pid"), QCoreApplication::applicationPid()},
-                {QStringLiteral("mode"), QStringLiteral("daemon")}
-            });
-        }
+        handleAppHello(client, id, params);
         return;
     }
 
@@ -276,6 +360,9 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
     }
 
     if (method == IpcMethod::AppShowMainWindow) {
+        const QString startupFile = params.value(QStringLiteral("startupFile")).toString().trimmed();
+        if (!startupFile.isEmpty())
+            playStartupFile(startupFile);
         showUi();
         if (id != 0)
             m_server->sendResponse(client, id, true);
@@ -284,12 +371,19 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
 
     if (method == IpcMethod::AppUiClosing) {
         m_gracefulClosingClients.insert(client);
+        AppSettings::sync();
+        if (!m_trayTipShown && m_tray && m_tray->available()) {
+            m_trayTipShown = true;
+            m_tray->showMessage(QStringLiteral("QueMusic"),
+                                QStringLiteral("已最小化到系统托盘，点击托盘图标可恢复"));
+        }
         if (id != 0)
             m_server->sendResponse(client, id, true);
         return;
     }
 
     if (method == IpcMethod::AppQuitAll) {
+        m_gracefulClosingClients.insert(client);
         if (id != 0)
             m_server->sendResponse(client, id, true);
         QMetaObject::invokeMethod(this, &DaemonHost::quitAll, Qt::QueuedConnection);
@@ -299,13 +393,15 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
 
 void DaemonHost::onHeartbeatTick()
 {
-    if (m_quitting || !m_server || m_server->clientCount() == 0) {
+    if (m_quitting || !m_server || m_uiClients.isEmpty()) {
         m_heartbeatTimer.stop();
         return;
     }
 
     // 发送轻量保活帧以尽早发现僵死或半关闭的本地套接字；UI 客户端忽略未知事件名
-    m_server->broadcastEvent(QStringLiteral("app.heartbeat"), {
-        {QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch()}
-    });
+    const QCborMap payload{{QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch()}};
+    for (QLocalSocket *client : std::as_const(m_uiClients)) {
+        if (client && !m_gracefulClosingClients.contains(client))
+            m_server->sendEvent(client, QStringLiteral("app.heartbeat"), payload);
+    }
 }
