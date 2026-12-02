@@ -398,6 +398,14 @@ elseif(APPLE)
     target_link_libraries(quemusic_media_mac PUBLIC Qt6::Core
         "-framework MediaPlayer" "-framework AppKit")
     target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_media_mac)
+
+    # macOS 应用生命周期（Dock 图标重开 / Cmd+Q 优雅退出）：同样是 Objective-C++，单独成库
+    add_library(quemusic_app_mac STATIC
+        cpp/platform/mac/MacAppLifecycle.h
+        cpp/platform/mac/MacAppLifecycle.mm)
+    target_compile_options(quemusic_app_mac PRIVATE "-fobjc-arc")
+    target_link_libraries(quemusic_app_mac PUBLIC "-framework AppKit")
+    target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_app_mac)
 elseif(TARGET Qt6::DBus)
     target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_HAS_MPRIS)
     target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::DBus)

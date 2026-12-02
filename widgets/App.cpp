@@ -18,6 +18,10 @@
 #include <QTimer>
 #include <QUrl>
 
+#if defined(Q_OS_MACOS)
+#include "platform/mac/MacAppLifecycle.h"
+#endif
+
 namespace {
 App *s_instance = nullptr;
 
@@ -65,6 +69,22 @@ App::App(QQmlEngine *engine)
     connect(m_media, &MediaSession::raiseRequested, this, &App::showMainWindow);
     connect(m_media, &MediaSession::quitRequested, this, &App::quit);
 
+#if defined(Q_OS_MACOS)
+    // macOS 原生生命周期（saypick 同款）：NSApp.delegate 换成转发代理——
+    // - 点击 Dock 图标（applicationShouldHandleReopen）恢复主窗口。Qt 默认实现
+    //   只会把"现有可见窗口"提前台；主窗口收进托盘销毁后点 Dock 无响应。
+    // - Cmd+Q / Dock 右键退出 / 系统注销（applicationShouldTerminate）转回
+    //   quit() 走优雅退出（保存窗口几何、播放队列，停播放器），而不是 Qt 默认
+    //   terminate 直接结束事件循环跳过这些保存。
+    if (!MacAppLifecycle::installDelegate(
+            [this] {
+                if (!m_quitting)
+                    showMainWindow();
+            },
+            [this] { quit(); }))
+        qWarning() << "[App] macOS Dock/Cmd+Q 生命周期代理安装失败";
+#endif
+
     QTimer::singleShot(400, this, &App::playStartupFile);
 
     // 换字体：排队刷新，避免在 QML 赋值调用栈里改界面对象
@@ -105,11 +125,23 @@ QString App::mediaControlsName() const
 
 void App::requestClose()
 {
+#if defined(Q_OS_MACOS)
+    // macOS 惯例（Finder/Music/Spotify 同款）：红色关闭按钮只收起窗口，音乐
+    // 继续播放、应用保持常驻；点 Dock 图标重开（MacAppLifecycle reopen 代理），
+    // Cmd+Q / Dock 右键「退出」才真正退出（quit()）。托盘/菜单栏图标不可用时
+    // 退回旧行为（直接退出），保证应用仍有入口。
+    if (trayAvailable()) {
+        QTimer::singleShot(0, this, &App::collapseToTray);
+        return;
+    }
+    quit();
+#else
     if (Config::instance()->closeToManage() && trayAvailable()) {
         QTimer::singleShot(0, this, &App::collapseToTray);
         return;
     }
     quit();
+#endif
 }
 
 void App::showMainWindow()
@@ -123,6 +155,11 @@ void App::showMainWindow()
             m_window->showNormal();
         m_window->raise();
         m_window->requestActivate();
+#if defined(Q_OS_MACOS)
+        // 托盘/Dock 重开路径：应用处于后台时 requestActivate 可能只高亮窗口
+        // 而不把应用带到前台，补一次应用级激活（saypick 的 activate 同款）。
+        MacAppLifecycle::activateApplication();
+#endif
         return;
     }
 
@@ -162,6 +199,9 @@ void App::showMainWindow()
 
     m_window->raise();
     m_window->requestActivate();
+#if defined(Q_OS_MACOS)
+    MacAppLifecycle::activateApplication();
+#endif
 }
 
 void App::onGlobalFontChanged()
