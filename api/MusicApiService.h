@@ -4,6 +4,7 @@
 #ifndef MUSICAPISERVICE_H
 #define MUSICAPISERVICE_H
 
+#include <QCborMap>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -206,7 +207,7 @@ public:
     Q_INVOKABLE void getSingerSongs(const QString &singerid, int page = 1, int pageSize = 20,
                                     int source = -1);
     Q_INVOKABLE void getMusicInfo(const QString &hash, int type = 0, int source = -1);
-    QVariantList sourcePlugins() const { return m_sourcePluginList; }
+    QVariantList sourcePlugins() const;
     Q_INVOKABLE void setSourcePluginEnabled(int id, bool on);
     Q_INVOKABLE QString importSourcePlugin(const QUrl &path);
     Q_INVOKABLE QString removeSourcePlugin(int id);
@@ -226,6 +227,14 @@ public:
 
     Q_INVOKABLE bool playSong(const QVariantMap &song, int source = -1);
     Q_INVOKABLE bool downloadSong(const QVariantMap &song, int source = -1);
+
+    // Daemon RPC 辅助：接收 UI 转发的在线播放/下载请求与构建快照载荷
+    void playOnlineFromRemote(const QString &baseHash, const QString &playHash, int source,
+                              const QVariantMap &song);
+    void downloadOnlineFromRemote(const QString &baseHash, const QString &playHash, int source,
+                                  const QVariantMap &song);
+    QCborMap buildLyricsPayload() const;
+    QCborMap buildSourcePluginsPayload() const;
 
     Q_INVOKABLE void setLocalLyrics();
     Q_INVOKABLE void readLocalMetadataAsync(const QString &filePath);
@@ -294,6 +303,9 @@ private:
     void rebuildPluginMappings();
     void refreshSourcePlugins();
     void refreshAccountState();
+    void onIpcEvent(const QString &event, const QCborMap &payload);
+    void seedQualityCacheFromRemote(const QString &baseHash, const QString &playHash,
+                                    const QVariantMap &song);
 
     void beginRequest(const QString &action);
     void endRequest(const QString &action);
@@ -335,6 +347,7 @@ private:
     QList<int> m_pluginSourceIds;
     QString m_sourcesDir;
     QVariantList m_sourcePluginList;
+    QVariantList m_remoteSourcePlugins;
 
     QVariantList m_sourceList;
     QStringList m_sourceNames;

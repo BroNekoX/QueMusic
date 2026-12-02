@@ -1,6 +1,36 @@
 #include "Config.h"
 
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
+
+#include <QCborValue>
 #include <QQmlEngine>
+#include <QScopedValueRollback>
+#include <QVariantList>
+
+namespace {
+
+template <typename T>
+T convertConfigValue(const QVariant &value)
+{
+    return value.value<T>();
+}
+
+template <>
+QStringList convertConfigValue<QStringList>(const QVariant &value)
+{
+    if (value.metaType().id() == QMetaType::QStringList)
+        return value.toStringList();
+    const QVariantList list = value.toList();
+    QStringList out;
+    out.reserve(list.size());
+    for (const QVariant &item : list)
+        out.append(item.toString());
+    return out;
+}
+
+} // namespace
 
 Config *Config::instance()
 {
@@ -44,5 +74,82 @@ Config::Config(QObject *parent)
             m_lastSongHash = oldHash;
             m_lastSongSource = AppSettings::get<int>(QStringLiteral("LastMedia"), "source", -1);
         }
+    }
+
+    if (isUiClient()) {
+        connect(IpcClient::instance(), &IpcClient::eventReceived, this, &Config::onIpcEvent);
+    }
+}
+
+QCborMap Config::buildSnapshot() const
+{
+    QCborMap map;
+#define QUE_MUSIC_SNAPSHOT(TYPE, NAME, DEFAULT) \
+    map.insert(QStringLiteral(#NAME), QCborValue::fromVariant(QVariant::fromValue(m_##NAME)));
+    QUE_MUSIC_OPTIONS(QUE_MUSIC_SNAPSHOT)
+#undef QUE_MUSIC_SNAPSHOT
+    return map;
+}
+
+bool Config::applyRemoteValue(const QString &key, const QVariant &value)
+{
+#define QUE_MUSIC_APPLY(TYPE, NAME, DEFAULT) \
+    if (key == QLatin1String(#NAME)) { \
+        set_##NAME(convertConfigValue<TYPE>(value)); \
+        return true; \
+    }
+    QUE_MUSIC_OPTIONS(QUE_MUSIC_APPLY)
+#undef QUE_MUSIC_APPLY
+    return false;
+}
+
+void Config::applySnapshot(const QCborMap &snapshot)
+{
+    const QCborMap entries = (snapshot.contains(QStringLiteral("options"))
+                              && snapshot.value(QStringLiteral("options")).isMap())
+                                 ? snapshot.value(QStringLiteral("options")).toMap()
+                                 : snapshot;
+    const QScopedValueRollback<bool> guard(m_applyingRemote, true);
+    for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
+        const QString key = it.key().toString();
+        if (!key.isEmpty())
+            applyRemoteValue(key, it.value().toVariant());
+    }
+}
+
+void Config::persistOrForwardOption(const char *key, const QVariant &value)
+{
+    if (isUiClient()) {
+        if (!m_applyingRemote) {
+            IpcClient::instance()->notify(
+                IpcMethod::ConfigSet,
+                {{QStringLiteral("key"), QString::fromLatin1(key)},
+                 {QStringLiteral("value"), QCborValue::fromVariant(value)}});
+        }
+        return;
+    }
+
+    AppSettings::setValue(QStringLiteral("Options"), QString::fromLatin1(key), value);
+}
+
+void Config::onIpcEvent(const QString &event, const QCborMap &payload)
+{
+    if (event == IpcEvent::ConfigSnapshot) {
+        applySnapshot(payload);
+    } else if (event == IpcEvent::ConfigChanged) {
+        const QScopedValueRollback<bool> guard(m_applyingRemote, true);
+        if (payload.contains(QStringLiteral("values"))
+            && payload.value(QStringLiteral("values")).isMap()) {
+            const QCborMap values = payload.value(QStringLiteral("values")).toMap();
+            for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+                const QString key = it.key().toString();
+                if (!key.isEmpty())
+                    applyRemoteValue(key, it.value().toVariant());
+            }
+            return;
+        }
+        const QString key = payload.value(QStringLiteral("key")).toString();
+        if (!key.isEmpty())
+            applyRemoteValue(key, payload.value(QStringLiteral("value")).toVariant());
     }
 }

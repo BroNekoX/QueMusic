@@ -21,12 +21,16 @@
 #include "QualityHashCache.h"
 #include "SelfCheck.h"
 #include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 #include "playback/Playback.h"
 #include "sources/ScriptSourceHost.h"
 
 #include "../cpp/AccountManager.h"
 #include "Config.h"
 
+#include <QCborArray>
+#include <QCborMap>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
@@ -227,12 +231,19 @@ MusicApiService::MusicApiService(QObject *parent)
         if (m_soundQuality == quality)
             return;
         m_soundQuality = quality;
+        if (m_playback)
+            m_playback->setSoundQuality(quality);
         refreshCredentials();
         emit soundQualityChanged();
     });
     connect(config, &Config::downloadFolderChanged, this, [this, config] {
         m_downloader.setDownloadPath(config->downloadFolder());
     });
+
+    if (isUiClient()) {
+        connect(IpcClient::instance(), &IpcClient::eventReceived, this,
+                &MusicApiService::onIpcEvent);
+    }
 
     const QString sourcesDir = appConfigPath() + "/QueMusic/sources";
     m_sourcesDir = sourcesDir;
@@ -424,7 +435,7 @@ QVariantMap MusicApiService::selfCheck() const
     context.sources = m_sourceList;
     context.sourceIds = m_sourceIds;
     context.sourceNames = m_sourceNames;
-    context.plugins = m_scripts ? m_scripts->plugins() : QVariantList();
+    context.plugins = m_scripts ? m_scripts->plugins() : m_remoteSourcePlugins;
     context.registry = &m_registry;
     context.qualityCache = m_qualityCache.get();
     context.currentSource = m_source;
@@ -483,6 +494,10 @@ void MusicApiService::rebuildPluginMappings()
 
 void MusicApiService::reloadSources()
 {
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::ApiReloadSources);
+        return;
+    }
     if (m_scripts)
         m_scripts->reload();
 }
@@ -842,9 +857,29 @@ void MusicApiService::getMusicInfo(const QString &hash, int type, int source)
     const int resolved = resolveSource(source);
     const QString playHash = resolved == ApiSource::Kugou ? m_qualityCache->resolve(hash, m_soundQuality) : hash;
 
+    if (isUiClient()) {
+        if (type == 0 || type == 1) {
+            const QString baseHash = m_qualityCache->baseOf(hash);
+            QCborMap params;
+            params.insert(QStringLiteral("hash"), hash);
+            params.insert(QStringLiteral("baseHash"), baseHash);
+            params.insert(QStringLiteral("playHash"), playHash);
+            params.insert(QStringLiteral("source"), resolved);
+            IpcClient::instance()->notify(
+                type == 0 ? IpcMethod::ApiPlayOnline : IpcMethod::ApiDownloadOnline,
+                params);
+        }
+        return;
+    }
+
     if (type == 0) m_playback->beginPlay(playHash, resolved);
 
     sendResolved(ApiAction::MusicInfo, {{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}}, resolved, type != 2);
+}
+
+QVariantList MusicApiService::sourcePlugins() const
+{
+    return isUiClient() ? m_remoteSourcePlugins : m_sourcePluginList;
 }
 
 void MusicApiService::refreshSourcePlugins()
@@ -868,12 +903,38 @@ void MusicApiService::refreshSourcePlugins()
 
 void MusicApiService::setSourcePluginEnabled(int id, bool on)
 {
+    if (isUiClient()) {
+        for (QVariant &entry : m_remoteSourcePlugins) {
+            QVariantMap map = entry.toMap();
+            if (map.value(QStringLiteral("id")).toInt() == id) {
+                map.insert(QStringLiteral("enabled"), on);
+                entry = map;
+                emit sourcePluginsChanged();
+                break;
+            }
+        }
+        IpcClient::instance()->notify(
+            IpcMethod::ApiSetSourcePluginEnabled,
+            {{QStringLiteral("id"), id}, {QStringLiteral("enabled"), on}});
+        return;
+    }
+
     AppSettings::setValue(QStringLiteral("Plugins/source"), QString::number(id), on);
     refreshSourcePlugins();
 }
 
 QString MusicApiService::importSourcePlugin(const QUrl &path)
 {
+    if (isUiClient()) {
+        const auto res = IpcClient::instance()->call(
+            IpcMethod::ApiImportSourcePlugin,
+            {{QStringLiteral("path"), path.toString()},
+             {QStringLiteral("localFile"), path.toLocalFile()}});
+        if (!res.ok)
+            return res.error.isEmpty() ? QStringLiteral("导入失败") : res.error;
+        return res.payload.value(QStringLiteral("error")).toString();
+    }
+
     const QFileInfo info(path.toLocalFile());
     if (!info.exists() || info.suffix().compare(QLatin1String("js"), Qt::CaseInsensitive) != 0)
         return QStringLiteral("只能导入 .js 音源文件");
@@ -888,6 +949,15 @@ QString MusicApiService::importSourcePlugin(const QUrl &path)
 
 QString MusicApiService::removeSourcePlugin(int id)
 {
+    if (isUiClient()) {
+        const auto res = IpcClient::instance()->call(
+            IpcMethod::ApiRemoveSourcePlugin,
+            {{QStringLiteral("id"), id}});
+        if (!res.ok)
+            return res.error.isEmpty() ? QStringLiteral("删除失败") : res.error;
+        return res.payload.value(QStringLiteral("error")).toString();
+    }
+
     const QVariantList plugins = m_scripts ? m_scripts->plugins() : QVariantList();
     for (const QVariant &entry : plugins) {
         const QVariantMap map = entry.toMap();
@@ -991,6 +1061,28 @@ bool MusicApiService::playSong(const QVariantMap &song, int source)
     int resolved = source >= 0 ? source : itemSource.isValid() ? itemSource.toInt() : m_source;
     if (resolved < 0) resolved = m_source;
 
+    if (isUiClient()) {
+        QString baseHash = song.value(ApiCommon::kHash).toString();
+        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("favId")).toString();
+        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("id")).toString();
+
+        QString playHash = qualityHashFor(song);
+        if (resolved == ApiSource::Kugou && !playHash.isEmpty())
+            playHash = m_qualityCache->resolve(playHash, m_soundQuality);
+        if (baseHash.isEmpty())
+            baseHash = playHash;
+        if (playHash.isEmpty() || (!m_registry.contains(resolved) && resolved < ApiSource::PluginBase))
+            return false;
+
+        QCborMap params;
+        params.insert(QStringLiteral("baseHash"), baseHash);
+        params.insert(QStringLiteral("playHash"), playHash);
+        params.insert(QStringLiteral("source"), resolved);
+        params.insert(QStringLiteral("song"), QCborMap::fromVariantMap(song));
+        IpcClient::instance()->notify(IpcMethod::ApiPlayOnline, params);
+        return true;
+    }
+
     const QString hash = qualityHashFor(song);
     if (hash.isEmpty() || !m_registry.contains(resolved)) return false;
     getMusicInfo(hash, 0, resolved);
@@ -1003,10 +1095,129 @@ bool MusicApiService::downloadSong(const QVariantMap &song, int source)
     int resolved = source >= 0 ? source : itemSource.isValid() ? itemSource.toInt() : m_source;
     if (resolved < 0) resolved = m_source;
 
+    if (isUiClient()) {
+        QString baseHash = song.value(ApiCommon::kHash).toString();
+        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("favId")).toString();
+        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("id")).toString();
+
+        QString playHash = qualityHashFor(song);
+        if (resolved == ApiSource::Kugou && !playHash.isEmpty())
+            playHash = m_qualityCache->resolve(playHash, m_soundQuality);
+        if (baseHash.isEmpty())
+            baseHash = playHash;
+        if (playHash.isEmpty() || (!m_registry.contains(resolved) && resolved < ApiSource::PluginBase))
+            return false;
+
+        QCborMap params;
+        params.insert(QStringLiteral("baseHash"), baseHash);
+        params.insert(QStringLiteral("playHash"), playHash);
+        params.insert(QStringLiteral("source"), resolved);
+        params.insert(QStringLiteral("song"), QCborMap::fromVariantMap(song));
+        IpcClient::instance()->notify(IpcMethod::ApiDownloadOnline, params);
+        return true;
+    }
+
     const QString hash = qualityHashFor(song);
     if (hash.isEmpty() || !m_registry.contains(resolved)) return false;
     getMusicInfo(hash, 1, resolved);
     return true;
+}
+
+void MusicApiService::seedQualityCacheFromRemote(const QString &baseHash,
+                                                 const QString &playHash,
+                                                 const QVariantMap &song)
+{
+    QVariantMap seed = song;
+    if (!baseHash.isEmpty())
+        seed.insert(ApiCommon::kHash, baseHash);
+    if (!playHash.isEmpty() && !baseHash.isEmpty() && playHash != baseHash) {
+        if (m_soundQuality >= 2) {
+            if (seed.value(ApiCommon::kHashSq).toString().isEmpty())
+                seed.insert(ApiCommon::kHashSq, playHash);
+        } else if (m_soundQuality == 1) {
+            if (seed.value(ApiCommon::kHashHq).toString().isEmpty())
+                seed.insert(ApiCommon::kHashHq, playHash);
+        }
+    }
+    if (!seed.value(ApiCommon::kHash).toString().isEmpty())
+        m_qualityCache->remember({seed});
+}
+
+void MusicApiService::playOnlineFromRemote(const QString &baseHash, const QString &playHash,
+                                           int source, const QVariantMap &song)
+{
+    seedQualityCacheFromRemote(baseHash, playHash, song);
+
+    int resolved = source;
+    if (resolved < 0 && song.value(QStringLiteral("source")).isValid())
+        resolved = song.value(QStringLiteral("source")).toInt();
+    resolved = resolveSource(resolved);
+
+    const QString targetHash = !playHash.isEmpty() ? playHash : baseHash;
+    if (targetHash.isEmpty()) {
+        if (!song.isEmpty())
+            playSong(song, resolved);
+        return;
+    }
+    if (!m_registry.contains(resolved)) {
+        qWarning() << "[api] playOnlineFromRemote: 音源不可用:" << resolved;
+        return;
+    }
+    getMusicInfo(targetHash, 0, resolved);
+}
+
+void MusicApiService::downloadOnlineFromRemote(const QString &baseHash, const QString &playHash,
+                                               int source, const QVariantMap &song)
+{
+    seedQualityCacheFromRemote(baseHash, playHash, song);
+
+    int resolved = source;
+    if (resolved < 0 && song.value(QStringLiteral("source")).isValid())
+        resolved = song.value(QStringLiteral("source")).toInt();
+    resolved = resolveSource(resolved);
+
+    const QString targetHash = !playHash.isEmpty() ? playHash : baseHash;
+    if (targetHash.isEmpty()) {
+        if (!song.isEmpty())
+            downloadSong(song, resolved);
+        return;
+    }
+    if (!m_registry.contains(resolved)) {
+        qWarning() << "[api] downloadOnlineFromRemote: 音源不可用:" << resolved;
+        return;
+    }
+    getMusicInfo(targetHash, 1, resolved);
+}
+
+QCborMap MusicApiService::buildLyricsPayload() const
+{
+    QCborMap map;
+    map.insert(QStringLiteral("lyrics"), QCborArray::fromVariantList(m_lyricsData));
+    map.insert(QStringLiteral("translate"), QCborArray::fromVariantList(m_lyricsTranslate));
+    return map;
+}
+
+QCborMap MusicApiService::buildSourcePluginsPayload() const
+{
+    QCborMap map;
+    map.insert(QStringLiteral("plugins"), QCborArray::fromVariantList(m_sourcePluginList));
+    return map;
+}
+
+void MusicApiService::onIpcEvent(const QString &event, const QCborMap &payload)
+{
+    if (event == IpcEvent::ApiLyricsChanged) {
+        const QVariantList lyrics = payload.value(QStringLiteral("lyrics")).toArray().toVariantList();
+        const QVariantList translate = payload.value(QStringLiteral("translate")).toArray().toVariantList();
+        setLyricsData(lyrics);
+        setLyricsTranslate(translate);
+    } else if (event == IpcEvent::ApiSourcePluginsChanged) {
+        const QVariantList plugins = payload.value(QStringLiteral("plugins")).toArray().toVariantList();
+        if (m_remoteSourcePlugins != plugins) {
+            m_remoteSourcePlugins = plugins;
+            emit sourcePluginsChanged();
+        }
+    }
 }
 
 void MusicApiService::handleResult(const QString &action, const QVariant &data, int source)
@@ -1073,12 +1284,34 @@ void MusicApiService::readLocalLyricsAsync(const QString &filePath, const QStrin
                                            const QString &artist, int duration,
                                            bool allowOnlineSearch)
 {
+    if (isUiClient()) {
+        QCborMap params;
+        params.insert(QStringLiteral("filePath"), filePath);
+        params.insert(QStringLiteral("title"), title);
+        params.insert(QStringLiteral("artist"), artist);
+        params.insert(QStringLiteral("duration"), duration);
+        params.insert(QStringLiteral("source"), m_source);
+        params.insert(QStringLiteral("readLocal"), true);
+        params.insert(QStringLiteral("allowOnlineSearch"), allowOnlineSearch);
+        IpcClient::instance()->notify(IpcMethod::ApiFindLocalLyrics, params);
+        return;
+    }
     m_playback->readLocalLyricsAsync(filePath, title, artist, duration, allowOnlineSearch);
 }
 
 void MusicApiService::findLocalLyrics(const QString &filePath, const QString &title,
                                       const QString &artist, int duration, int source)
 {
+    if (isUiClient()) {
+        QCborMap params;
+        params.insert(QStringLiteral("filePath"), filePath);
+        params.insert(QStringLiteral("title"), title);
+        params.insert(QStringLiteral("artist"), artist);
+        params.insert(QStringLiteral("duration"), duration);
+        params.insert(QStringLiteral("source"), resolveSource(source));
+        IpcClient::instance()->notify(IpcMethod::ApiFindLocalLyrics, params);
+        return;
+    }
     m_playback->findLocalLyrics(filePath, title, artist, duration, source);
 }
 

@@ -2,9 +2,11 @@
 
 #include "AppSettings.h"
 
+#include <QCborMap>
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 class QQmlEngine;
@@ -27,6 +29,10 @@ public:
         bool qmlAnimator = false;
     };
     static RenderOptions readRenderOptions(const QString &configDir);
+
+    QCborMap buildSnapshot() const;
+    bool applyRemoteValue(const QString &key, const QVariant &value);
+    void applySnapshot(const QCborMap &snapshot);
 
 // 预处理设置项，让他编译生成设置项内容
 #define QUE_MUSIC_OPTIONS(set) \
@@ -96,8 +102,10 @@ public: \
         if (m_##NAME == value) \
             return; \
         m_##NAME = value; \
-        AppSettings::set(QStringLiteral("Options"), #NAME, value); \
+        const QVariant boxed = QVariant::fromValue(value); \
+        persistOrForwardOption(#NAME, boxed); \
         emit NAME##Changed(); \
+        emit optionChanged(QStringLiteral(#NAME), boxed); \
     } \
 private: \
     TYPE m_##NAME = DEFAULT;
@@ -106,10 +114,15 @@ private: \
 #undef QUE_MUSIC_OPTION
 
 signals:
+    void optionChanged(const QString &key, const QVariant &value);
 #define QUE_MUSIC_SIGNAL(TYPE, NAME, DEFAULT) void NAME##Changed();
     QUE_MUSIC_OPTIONS(QUE_MUSIC_SIGNAL)
 #undef QUE_MUSIC_SIGNAL
 
 private:
     explicit Config(QObject *parent = nullptr);
+    void persistOrForwardOption(const char *key, const QVariant &value);
+    void onIpcEvent(const QString &event, const QCborMap &payload);
+
+    bool m_applyingRemote = false;
 };

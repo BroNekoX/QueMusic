@@ -4,7 +4,12 @@
 #include "WebDavStore.h"
 #include "WebDavClient.h"
 #include "AppSettings.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 
+#include <QCborArray>
+#include <QScopedValueRollback>
 #include <QUuid>
 
 #ifdef Q_OS_WIN
@@ -103,6 +108,13 @@ WebDavStore::WebDavStore(QObject *parent)
     : QObject(parent)
 {
     load();
+    if (isUiClient()) {
+        connect(IpcClient::instance(), &IpcClient::eventReceived, this,
+                [this](const QString &event, const QCborMap &payload) {
+                    if (event == IpcEvent::WebDavSync)
+                        applySyncPayload(payload);
+                });
+    }
 }
 
 QVariantList WebDavStore::servers() const
@@ -125,12 +137,23 @@ void WebDavStore::load()
     m_publicDirty = true;
 }
 
-void WebDavStore::save() const
+void WebDavStore::save()
 {
     m_publicDirty = true;                           // 配置变了，脱敏副本要重建
     m_authCacheId.clear();                          // 配置变了，缓存的鉴权头作废
+    if (isUiClient()) {
+        if (!m_applyingRemote) {
+            IpcClient::instance()->notify(
+                IpcMethod::WebDavSync,
+                {{QStringLiteral("servers"), QCborArray::fromVariantList(m_servers)}});
+        }
+        return;
+    }
     AppSettings::setValue(QStringLiteral("webdav"), QStringLiteral("servers"), m_servers);
     AppSettings::sync();
+    if (isDaemon() && !m_applyingRemote) {
+        emit syncChanged({{QStringLiteral("servers"), QCborArray::fromVariantList(m_servers)}});
+    }
 }
 
 int WebDavStore::indexOf(const QString &id) const
@@ -243,7 +266,19 @@ void WebDavStore::rememberSidecars(const QString &audioUrl, const QString &lyric
     QVariantMap sidecars;
     sidecars.insert(QStringLiteral("lyricsUrl"), lyricsUrl);
     sidecars.insert(QStringLiteral("coverUrl"), coverUrl);
+    if (m_sidecars.value(audioUrl) == sidecars)
+        return;
     m_sidecars.insert(audioUrl, sidecars);
+
+    if (!m_applyingRemote && (isUiClient() || isDaemon())) {
+        QCborMap entries;
+        entries.insert(audioUrl, QCborMap::fromVariantMap(sidecars));
+        const QCborMap payload{{QStringLiteral("sidecars"), entries}};
+        if (isUiClient())
+            IpcClient::instance()->notify(IpcMethod::WebDavSync, payload);
+        else
+            emit syncChanged(payload);
+    }
 }
 
 QVariantMap WebDavStore::sidecarsOf(const QString &audioUrl) const
@@ -272,6 +307,11 @@ void WebDavStore::testServer(const QString &id)
 
 QString WebDavStore::lastDir(const QString &id) const
 {
+    if (id.isEmpty())
+        return {};
+    const auto it = m_lastDirs.constFind(id);
+    if (it != m_lastDirs.constEnd())
+        return it.value();
     return AppSettings::value(QStringLiteral("WebDav"), QStringLiteral("dir_") + id).toString();
 }
 
@@ -279,10 +319,115 @@ void WebDavStore::rememberDir(const QString &id, const QString &url)
 {
     if (id.isEmpty() || url.isEmpty())
         return;
-    const QString key = QStringLiteral("dir_") + id;
-    if (AppSettings::value(QStringLiteral("WebDav"), key).toString() == url)
+    if (lastDir(id) == url)
         return;
+    m_lastDirs.insert(id, url);
+    if (isUiClient()) {
+        if (!m_applyingRemote) {
+            QCborMap dirs;
+            dirs.insert(id, url);
+            IpcClient::instance()->notify(IpcMethod::WebDavSync, {{QStringLiteral("dirs"), dirs}});
+        }
+        return;
+    }
+    const QString key = QStringLiteral("dir_") + id;
     AppSettings::setValue(QStringLiteral("WebDav"), key, url);
+    if (isDaemon() && !m_applyingRemote) {
+        QCborMap dirs;
+        dirs.insert(id, url);
+        emit syncChanged({{QStringLiteral("dirs"), dirs}});
+    }
+}
+
+void WebDavStore::reloadFromDisk()
+{
+    const QVariantList prev = m_servers;
+    load();
+    m_authCacheId.clear();
+    m_lastDirs.clear();
+    if (m_servers != prev)
+        emit serversChanged();
+}
+
+QCborMap WebDavStore::buildSyncPayload() const
+{
+    QCborMap payload;
+    payload.insert(QStringLiteral("servers"), QCborArray::fromVariantList(m_servers));
+
+    QCborMap sidecars;
+    for (auto it = m_sidecars.cbegin(); it != m_sidecars.cend(); ++it)
+        sidecars.insert(it.key(), QCborMap::fromVariantMap(it.value()));
+    payload.insert(QStringLiteral("sidecars"), sidecars);
+
+    QCborMap dirs;
+    for (const QVariant &item : m_servers) {
+        const QString id = field(item.toMap(), "id");
+        if (id.isEmpty())
+            continue;
+        const QString dir = lastDir(id);
+        if (!dir.isEmpty())
+            dirs.insert(id, dir);
+    }
+    for (auto it = m_lastDirs.cbegin(); it != m_lastDirs.cend(); ++it) {
+        if (!it.value().isEmpty())
+            dirs.insert(it.key(), it.value());
+    }
+    payload.insert(QStringLiteral("dirs"), dirs);
+    return payload;
+}
+
+void WebDavStore::applySyncPayload(const QCborMap &payload)
+{
+    const QScopedValueRollback<bool> guard(m_applyingRemote, true);
+
+    if (payload.value(QStringLiteral("reloadFromDisk")).toBool(false))
+        reloadFromDisk();
+
+    if (payload.contains(QStringLiteral("servers"))
+        && payload.value(QStringLiteral("servers")).isArray()) {
+        const QVariantList incoming = payload.value(QStringLiteral("servers")).toArray().toVariantList();
+        if (m_servers != incoming) {
+            m_servers = incoming;
+            m_publicDirty = true;
+            m_authCacheId.clear();
+            if (!isUiClient()) {
+                AppSettings::setValue(QStringLiteral("webdav"), QStringLiteral("servers"), m_servers);
+                AppSettings::sync();
+            }
+            emit serversChanged();
+        }
+    }
+
+    if (payload.contains(QStringLiteral("sidecars"))
+        && payload.value(QStringLiteral("sidecars")).isMap()) {
+        if (payload.value(QStringLiteral("replaceSidecars")).toBool(false))
+            m_sidecars.clear();
+        const QCborMap sidecars = payload.value(QStringLiteral("sidecars")).toMap();
+        for (auto it = sidecars.constBegin(); it != sidecars.constEnd(); ++it) {
+            const QString audioUrl = it.key().toString();
+            if (!audioUrl.isEmpty())
+                m_sidecars.insert(audioUrl, it.value().toMap().toVariantMap());
+        }
+    }
+
+    if (payload.contains(QStringLiteral("dirs"))
+        && payload.value(QStringLiteral("dirs")).isMap()) {
+        const QCborMap dirs = payload.value(QStringLiteral("dirs")).toMap();
+        bool wroteDir = false;
+        for (auto it = dirs.constBegin(); it != dirs.constEnd(); ++it) {
+            const QString id = it.key().toString();
+            const QString dirUrl = it.value().toString();
+            if (id.isEmpty() || dirUrl.isEmpty())
+                continue;
+            m_lastDirs.insert(id, dirUrl);
+            if (!isUiClient()) {
+                AppSettings::setValue(QStringLiteral("WebDav"), QStringLiteral("dir_") + id, dirUrl);
+                wroteDir = true;
+            }
+        }
+        if (wroteDir)
+            AppSettings::sync();
+    }
 }
 
 QString WebDavStore::userOf(const QString &id) const
