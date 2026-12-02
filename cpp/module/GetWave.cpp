@@ -4,6 +4,9 @@
 #include "GetWave.h"
 
 #include "audio/AudioEngine.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 
 #include <cmath>
 #include <algorithm>
@@ -11,6 +14,8 @@
 namespace {
 constexpr int kRingFrames = 16384;   // 约 0.1~0.3 秒，只服务频谱显示
 constexpr int kMaxPushFrames = 8192;
+constexpr qint64 kShmAttachRetryMs = 250;
+constexpr qint64 kShmIdleDecayMs = 100;
 
 constexpr qreal kMinFreq = 30.0;   // 频段下限
 constexpr qreal kDbFloor = -62.0;  // 满高约 -6 dB，留出余量不轻易削顶
@@ -21,18 +26,73 @@ constexpr qreal kRelease = 0.3;    // 下降缓释：柱子不逐帧乱抖
 
 GetWave::GetWave(QObject *parent) : QObject(parent)
 {
-    // 句柄先于一切回调建立：音频线程只持有它，从不直接引用 this
-    m_handle = std::make_shared<AudioSpectrumSinkHandle>(this);
-
     m_spectrumData.reserve(m_bands);
     for (int i = 0; i < m_bands; ++i)
         m_spectrumData.append(0.0);
 
     m_fftData.resize(m_fftSize);
     m_magnitudes.resize(m_fftSize / 2);
-    m_ring.configure(kRingFrames, 1);
-    m_mix.resize(kMaxPushFrames);
     m_snapshot.resize(kRingFrames);
+
+    if (isUiClient()) {
+        // UiClient 走共享内存零拷贝路径，监听 IPC 重连以自动重新挂接新 Daemon 的共享内存
+        IpcClient *client = IpcClient::instance();
+        connect(client, &IpcClient::connected, this, [this]() {
+            if (isRemoteMode() && m_engine && m_enabled.load(std::memory_order_relaxed))
+                subscribeRemote();
+        });
+        connect(client, &IpcClient::disconnected, this, [this]() {
+            m_remoteSubscribed = false;
+            if (m_shm.isSubscribed())
+                m_shm.setSubscribed(false);
+            if (m_shm.isAttached())
+                m_shm.detach();
+            m_lastShmWritePos = 0;
+        });
+    } else {
+        // 句柄先于一切回调建立：音频线程只持有它，从不直接引用 this
+        m_handle = std::make_shared<AudioSpectrumSinkHandle>(this);
+        m_ring.configure(kRingFrames, 1);
+        m_mix.resize(kMaxPushFrames);
+    }
+}
+
+bool GetWave::isRemoteMode() const
+{
+    return (m_engine && m_engine->isRemote()) || isUiClient();
+}
+
+void GetWave::subscribeRemote()
+{
+    if (!m_engine || !isRemoteMode() || !m_enabled.load(std::memory_order_relaxed)) {
+        unsubscribeRemote();
+        return;
+    }
+
+    if (!m_shm.isAttached()) {
+        if (m_shm.attach())
+            m_shm.setSubscribed(true);
+    } else if (!m_shm.isSubscribed()) {
+        m_shm.setSubscribed(true);
+    }
+
+    if (!m_remoteSubscribed && IpcClient::instance()->isConnected()) {
+        m_remoteSubscribed = true;
+        IpcClient::instance()->notify(IpcMethod::SpectrumSubscribe, {{QStringLiteral("enabled"), true}});
+    }
+}
+
+void GetWave::unsubscribeRemote()
+{
+    if (m_remoteSubscribed) {
+        m_remoteSubscribed = false;
+        IpcClient::instance()->notify(IpcMethod::SpectrumSubscribe, {{QStringLiteral("enabled"), false}});
+    }
+    if (m_shm.isSubscribed())
+        m_shm.setSubscribed(false);
+    if (m_shm.isAttached())
+        m_shm.detach();
+    m_lastShmWritePos = 0;
 }
 
 void GetWave::setBands(int b)
@@ -52,9 +112,16 @@ void GetWave::setBands(int b)
 void GetWave::setEnabled(bool e)
 {
     m_enabled.store(e, std::memory_order_relaxed);
+    if (isRemoteMode()) {
+        if (e && m_engine)
+            subscribeRemote();
+        else
+            unsubscribeRemote();
+    }
     emit enabledChanged();
 
     m_dataReady.storeRelease(0);
+    m_lastShmWritePos = 0;
     m_spectrumData.fill(0.0);
     m_wavePath.clear();
     emit spectrumChanged();
@@ -65,11 +132,30 @@ void GetWave::setEngine(AudioEngine *engine)
 {
     if (m_engine == engine)
         return;
-    if (m_engine)
-        m_engine->setSpectrumSink(nullptr);
+
+    if (m_engine) {
+        if (m_engine->isRemote() || isUiClient())
+            unsubscribeRemote();
+        else
+            m_engine->setSpectrumSink(nullptr);
+    } else if (m_remoteSubscribed || m_shm.isAttached()) {
+        unsubscribeRemote();
+    }
+
     m_engine = engine;
-    if (m_engine)
-        m_engine->setSpectrumSink(this);
+    if (m_engine) {
+        if (m_engine->isRemote() || isUiClient()) {
+            if (m_enabled.load(std::memory_order_relaxed))
+                subscribeRemote();
+        } else {
+            if (!m_handle) {
+                m_handle = std::make_shared<AudioSpectrumSinkHandle>(this);
+                m_ring.configure(kRingFrames, 1);
+                m_mix.resize(kMaxPushFrames);
+            }
+            m_engine->setSpectrumSink(this);
+        }
+    }
     emit engineChanged();
 }
 
@@ -80,11 +166,14 @@ std::shared_ptr<AudioSpectrumSinkHandle> GetWave::spectrumSinkHandle()
 
 GetWave::~GetWave()
 {
+    if (m_remoteSubscribed || m_shm.isAttached())
+        unsubscribeRemote();
+
     // 必须先 detach()：它返回后才保证音频线程不再进入本对象，析构成员才安全
     if (m_handle)
         m_handle->detach();
     // 主动退订，不依赖 QObject::destroyed —— 那个信号发出时派生类成员已经析构
-    if (m_engine)
+    if (m_engine && !m_engine->isRemote())
         m_engine->setSpectrumSink(nullptr);
     if (m_renderWindow && m_frameConnection)
         disconnect(m_frameConnection);
@@ -136,6 +225,12 @@ void GetWave::updateSpectrum()
 {
     if (!m_enabled.load(std::memory_order_relaxed))
         return;
+
+    if (isRemoteMode()) {
+        updateRemoteSpectrum();
+        return;
+    }
+
     if (!m_dataReady.loadAcquire())
         return;
     m_dataReady.storeRelease(0);
@@ -148,6 +243,71 @@ void GetWave::updateSpectrum()
     computeSpectrumFromFFT(m_snapshot.data(), got, float(m_sampleRate.loadAcquire()));
     rebuildWavePath(m_bands, 512.0, 80.0);
 
+    emit spectrumChanged();
+    emit wavePathChanged();
+}
+
+void GetWave::updateRemoteSpectrum()
+{
+    if (!m_engine)
+        return;
+
+    if (!m_shm.isAttached() || !m_remoteSubscribed) {
+        if (!m_shmRetryTimer.isValid() || m_shmRetryTimer.elapsed() >= kShmAttachRetryMs) {
+            m_shmRetryTimer.restart();
+            subscribeRemote();
+        }
+        if (!m_shm.isAttached()) {
+            decayRemoteSpectrum();
+            return;
+        }
+    }
+
+    const uint64_t writePos = m_shm.writePosition();
+    if (writePos != 0 && writePos != m_lastShmWritePos) {
+        m_lastShmWritePos = writePos;
+        m_lastShmActivityTimer.restart();
+
+        const int want = qMin(m_fftSize, int(m_snapshot.size()));
+        int sampleRate = 48000;
+        const int got = m_shm.readLatest(m_snapshot.data(), want, &sampleRate);
+        if (got >= 64) {
+            if (sampleRate <= 0)
+                sampleRate = 48000;
+            computeSpectrumFromFFT(m_snapshot.data(), got, float(sampleRate));
+            rebuildWavePath(m_bands, 512.0, 80.0);
+            emit spectrumChanged();
+            emit wavePathChanged();
+        }
+        return;
+    }
+
+    // 暂停或超过 100 ms 无新样本写入时平滑衰减归零（避免 120 Hz 屏幕上两次音频回调间隙闪烁）
+    if (!m_engine->playing()
+        || !m_lastShmActivityTimer.isValid()
+        || m_lastShmActivityTimer.elapsed() > kShmIdleDecayMs) {
+        decayRemoteSpectrum();
+    }
+}
+
+void GetWave::decayRemoteSpectrum()
+{
+    bool hasEnergy = false;
+    for (const qreal v : m_spectrumData) {
+        if (v > 0.0) {
+            hasEnergy = true;
+            break;
+        }
+    }
+    if (!hasEnergy)
+        return;
+
+    for (qreal &v : m_spectrumData) {
+        v *= (1.0 - kRelease);
+        if (v < 1e-4)
+            v = 0.0;
+    }
+    rebuildWavePath(m_bands, 512.0, 80.0);
     emit spectrumChanged();
     emit wavePathChanged();
 }

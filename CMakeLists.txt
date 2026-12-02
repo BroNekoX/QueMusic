@@ -282,6 +282,14 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/ipc/IpcClient.h
         cpp/ipc/SpectrumShm.cpp
         cpp/ipc/SpectrumShm.h
+        cpp/proxy/AudioEngineRemote.cpp
+        cpp/proxy/AudioEngineRemote.h
+        cpp/proxy/PlaybackRemote.cpp
+        cpp/proxy/PlaybackRemote.h
+        cpp/proxy/QueueModelRemote.cpp
+        cpp/proxy/QueueModelRemote.h
+        cpp/proxy/DownloadManagerRemote.cpp
+        cpp/proxy/DownloadManagerRemote.h
         widgets/App.cpp
         widgets/App.h
         ${QUE_MUSIC_MEDIA_SOURCES}
