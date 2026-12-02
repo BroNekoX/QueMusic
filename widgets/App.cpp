@@ -2,6 +2,9 @@
 
 #include "AppSettings.h"
 #include "Config.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 #include "platform/media/MediaSession.h"
 #include "Style.h"
 #include "SystemTrayManager.h"
@@ -10,6 +13,7 @@
 #include "playback/Playback.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QFileInfo>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -61,13 +65,27 @@ App::App(QQmlEngine *engine)
     if (m_component->isError())
         qWarning() << "[App] main.qml:" << m_component->errors();
 
-    m_media = new MediaSession(this);
-    connect(m_media, &MediaSession::availableChanged,
-            this, &App::mediaControlsAvailableChanged);
-    connect(m_media, &MediaSession::enabledChanged,
-            this, &App::mediaControlsEnabledChanged);
-    connect(m_media, &MediaSession::raiseRequested, this, &App::showMainWindow);
-    connect(m_media, &MediaSession::quitRequested, this, &App::quit);
+    if (isUiClient()) {
+        connect(IpcClient::instance(), &IpcClient::eventReceived, this, &App::onIpcEvent);
+        connect(IpcClient::instance(), &IpcClient::disconnected, this, [this] {
+            if (!m_quitting && !m_closingUi) {
+                qInfo() << "[App] Daemon IPC 已断开，退出 UI 进程";
+                m_quitting = true;
+                QCoreApplication::exit(0);
+#if defined(Q_OS_MACOS)
+                MacAppLifecycle::wakeEventLoop();
+#endif
+            }
+        });
+    } else {
+        m_media = new MediaSession(this);
+        connect(m_media, &MediaSession::availableChanged,
+                this, &App::mediaControlsAvailableChanged);
+        connect(m_media, &MediaSession::enabledChanged,
+                this, &App::mediaControlsEnabledChanged);
+        connect(m_media, &MediaSession::raiseRequested, this, &App::showMainWindow);
+        connect(m_media, &MediaSession::quitRequested, this, &App::quit);
+    }
 
 #if defined(Q_OS_MACOS)
     // macOS 原生生命周期（saypick 同款）：NSApp.delegate 换成转发代理——
@@ -85,7 +103,8 @@ App::App(QQmlEngine *engine)
         qWarning() << "[App] macOS Dock/Cmd+Q 生命周期代理安装失败";
 #endif
 
-    QTimer::singleShot(400, this, &App::playStartupFile);
+    if (!isUiClient())
+        QTimer::singleShot(400, this, &App::playStartupFile);
 
     // 换字体：排队刷新，避免在 QML 赋值调用栈里改界面对象
     auto *style = Style::instance();
@@ -102,46 +121,212 @@ App::~App()
         m_media->shutdown();
 }
 
+void App::applyHelloPayload(const QCborMap &payload)
+{
+    if (!isUiClient())
+        return;
+
+    if (payload.contains(QStringLiteral("trayAvailable")))
+        m_remoteTrayAvailable = payload.value(QStringLiteral("trayAvailable")).toBool(true);
+
+    applyRemoteMediaControls(payload);
+}
+
+void App::applyRemoteMediaControls(const QCborMap &payload)
+{
+    bool avail = m_remoteMediaAvailable;
+    if (payload.contains(QStringLiteral("mediaControlsAvailable")))
+        avail = payload.value(QStringLiteral("mediaControlsAvailable")).toBool(false);
+    else if (payload.contains(QStringLiteral("available")))
+        avail = payload.value(QStringLiteral("available")).toBool(false);
+
+    bool enabled = m_remoteMediaEnabled;
+    if (payload.contains(QStringLiteral("mediaControlsEnabled")))
+        enabled = payload.value(QStringLiteral("mediaControlsEnabled")).toBool(false);
+    else if (payload.contains(QStringLiteral("enabled")))
+        enabled = payload.value(QStringLiteral("enabled")).toBool(false);
+
+    QString name = m_remoteMediaName;
+    if (payload.contains(QStringLiteral("mediaControlsName")))
+        name = payload.value(QStringLiteral("mediaControlsName")).toString();
+    else if (payload.contains(QStringLiteral("backendName")))
+        name = payload.value(QStringLiteral("backendName")).toString();
+
+    if (m_remoteMediaAvailable != avail) {
+        m_remoteMediaAvailable = avail;
+        emit mediaControlsAvailableChanged();
+    }
+    if (m_remoteMediaEnabled != enabled) {
+        m_remoteMediaEnabled = enabled;
+        emit mediaControlsEnabledChanged();
+    }
+    if (m_remoteMediaName != name) {
+        m_remoteMediaName = name;
+        emit mediaControlsNameChanged();
+    }
+}
+
+void App::onIpcEvent(const QString &event, const QCborMap &payload)
+{
+    if (event == IpcEvent::AppRaise) {
+        showMainWindow();
+    } else if (event == IpcEvent::AppQuit) {
+        if (m_quitting)
+            return;
+        m_quitting = true;
+        saveWindow();
+        if (m_window) {
+            QQuickWindow *window = m_window;
+            m_window = nullptr;
+            window->hide();
+            window->releaseResources();
+            window->deleteLater();
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::exit(0);
+#if defined(Q_OS_MACOS)
+        MacAppLifecycle::wakeEventLoop();
+#endif
+    } else if (event == IpcEvent::AppMediaControlsChanged) {
+        applyRemoteMediaControls(payload);
+    }
+}
+
 bool App::mediaControlsAvailable() const
 {
+    if (isUiClient())
+        return m_remoteMediaAvailable;
     return m_media && m_media->available();
 }
 
 bool App::mediaControlsEnabled() const
 {
+    if (isUiClient())
+        return m_remoteMediaEnabled;
     return m_media && m_media->enabled();
 }
 
 void App::setMediaControlsEnabled(bool on)
 {
+    if (isUiClient()) {
+        if (m_remoteMediaEnabled != on) {
+            m_remoteMediaEnabled = on;
+            emit mediaControlsEnabledChanged();
+        }
+        IpcClient::instance()->notify(IpcMethod::AppSetMediaControlsEnabled, {
+            {QStringLiteral("enabled"), on}
+        });
+        return;
+    }
     if (m_media)
         m_media->setEnabled(on);
 }
 
 QString App::mediaControlsName() const
 {
+    if (isUiClient())
+        return m_remoteMediaName;
     return m_media ? m_media->backendName() : QString();
+}
+
+bool App::hasOtherVisibleWindows() const
+{
+    const QWindowList windows = QGuiApplication::topLevelWindows();
+    for (QWindow *w : windows) {
+        if (!w || w == m_window)
+            continue;
+        if (!w->isVisible())
+            continue;
+        if (w->property("isInternalAnchor").toBool())
+            continue;
+        return true;
+    }
+    return false;
+}
+
+void App::watchFloatingWindowsForAutoExit()
+{
+    const QWindowList windows = QGuiApplication::topLevelWindows();
+    for (QWindow *w : windows) {
+        if (!w || w == m_window || !w->isVisible() || w->property("isInternalAnchor").toBool())
+            continue;
+        if (m_watchedFloatingWindows.contains(w))
+            continue;
+        m_watchedFloatingWindows.insert(w);
+        connect(w, &QWindow::visibleChanged, this, [this](bool visible) {
+            if (!visible)
+                checkAutoExitAfterFloatingClose();
+        });
+        connect(w, &QObject::destroyed, this, [this, obj = static_cast<QObject *>(w)] {
+            m_watchedFloatingWindows.remove(obj);
+            checkAutoExitAfterFloatingClose();
+        });
+    }
+}
+
+void App::checkAutoExitAfterFloatingClose()
+{
+    if (!isUiClient() || m_quitting || m_closingUi || m_window || m_collapsing)
+        return;
+    if (!hasOtherVisibleWindows())
+        QTimer::singleShot(0, this, &App::exitUiToTray);
+}
+
+void App::exitUiToTray()
+{
+    if (!isUiClient() || m_quitting || m_closingUi)
+        return;
+    m_closingUi = true;
+    saveWindow();
+
+    if (m_window) {
+        QQuickWindow *window = m_window;
+        m_window = nullptr;
+        window->hide();
+        window->releaseResources();
+        window->deleteLater();
+    }
+
+    if (IpcClient::instance()->isConnected()) {
+        IpcClient::instance()->call(IpcMethod::AppUiClosing, {}, 500);
+        IpcClient::instance()->disconnectFromServer();
+    }
+
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::exit(0);
+#if defined(Q_OS_MACOS)
+    MacAppLifecycle::wakeEventLoop();
+#endif
 }
 
 void App::requestClose()
 {
+    bool closeToTray = false;
 #if defined(Q_OS_MACOS)
-    // macOS：红色关闭按钮收起主窗口到菜单栏托盘并切为 Accessory（撤掉 Dock 图标
-    // 与运行圆点，音乐继续播放）；点击菜单栏托盘（或点击固定在 Dock 的图标 / Spotlight
-    // 重开，经 MacAppLifecycle reopen 代理）切回 Regular 并恢复主窗口；Cmd+Q 或
-    // 托盘「退出」才真正退出。托盘不可用时直接退出，避免失去恢复入口。
-    if (trayAvailable()) {
-        QTimer::singleShot(0, this, &App::collapseToTray);
-        return;
-    }
-    quit();
+    // macOS：红色关闭按钮收起主窗口到菜单栏托盘（单进程切为 Accessory；多进程直接退出
+    // UI 释放 QML/GPU 内存，音乐由 Daemon 托盘常驻继续播放）。托盘不可用时直接退出。
+    closeToTray = trayAvailable();
 #else
-    if (Config::instance()->closeToManage() && trayAvailable()) {
+    closeToTray = Config::instance()->closeToManage() && trayAvailable();
+#endif
+
+    if (!closeToTray) {
+        quit();
+        return;
+    }
+
+    if (!isUiClient()) {
         QTimer::singleShot(0, this, &App::collapseToTray);
         return;
     }
-    quit();
-#endif
+
+    if (!hasOtherVisibleWindows()) {
+        QTimer::singleShot(0, this, &App::exitUiToTray);
+        return;
+    }
+
+    watchFloatingWindowsForAutoExit();
+    QTimer::singleShot(0, this, &App::collapseToTray);
 }
 
 void App::showMainWindow()
@@ -259,6 +444,10 @@ void App::collapseToTray()
             QTimer::singleShot(0, this, &App::showMainWindow);
             return;
         }
+        if (isUiClient() && !m_quitting && !m_closingUi && !m_window && !hasOtherVisibleWindows()) {
+            QTimer::singleShot(0, this, &App::exitUiToTray);
+            return;
+        }
 #if defined(Q_OS_MACOS)
         // 主窗口已销毁且托盘常驻：撤掉 macOS Dock 图标与运行圆点（Accessory），
         // 菜单栏托盘成为唯一入口；桌面歌词/迷你播放器等浮窗不受影响。
@@ -273,7 +462,7 @@ void App::collapseToTray()
     });
     window->deleteLater();
 
-    if (!m_trayTipShown && trayAvailable()) {
+    if (!isUiClient() && !m_trayTipShown && trayAvailable()) {
         m_trayTipShown = true;
         showTrayMessage(QStringLiteral("QueMusic"),
                         QStringLiteral("已最小化到系统托盘，点击托盘图标可恢复"));
@@ -290,6 +479,27 @@ void App::quit()
 
 void App::finalizeQuit()
 {
+    if (isUiClient()) {
+        saveWindow();
+        if (m_window) {
+            QQuickWindow *window = m_window;
+            m_window = nullptr;
+            window->hide();
+            window->releaseResources();
+            window->deleteLater();
+        }
+        if (IpcClient::instance()->isConnected()) {
+            IpcClient::instance()->call(IpcMethod::AppQuitAll, {}, 800);
+            IpcClient::instance()->disconnectFromServer();
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::exit(0);
+#if defined(Q_OS_MACOS)
+        MacAppLifecycle::wakeEventLoop();
+#endif
+        return;
+    }
+
     saveWindow();
     saveLastSong();
 
@@ -319,6 +529,9 @@ void App::finalizeQuit()
 
 void App::initTray()
 {
+    if (isUiClient())
+        return;
+
     m_tray = new SystemTrayManager(this);
     connect(m_tray, &SystemTrayManager::showWindowRequested, this, &App::showMainWindow);
     connect(m_tray, &SystemTrayManager::quitRequested, this, &App::quit);
@@ -347,6 +560,8 @@ void App::initTray()
 
 bool App::trayAvailable() const
 {
+    if (isUiClient())
+        return m_remoteTrayAvailable;
     return m_tray && m_tray->available();
 }
 

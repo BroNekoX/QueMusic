@@ -5,17 +5,30 @@
 // Copyright (C) 2023-2024 Stdware Collections (https://www.github.com/stdware)
 // Copyright (C) 2021-2023 wangwenx190 (Yuhang Zhao)
 #include <QApplication>
+#include <QCborMap>
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDebug>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QFont>
 #include <QIcon>
+#include <QLocalSocket>
+#include <QLockFile>
+#include <QMetaObject>
+#include <QProcess>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QThread>
+#include <QTimer>
+#include <QUrl>
+#include <QVersionNumber>
 #include <QtQml/QQmlContext>
 #include <QtQml/QQmlEngine>
-#include <QStandardPaths>
 #include <QtQuick/QQuickWindow>
-#include <QCoreApplication>
-#include <QSettings>
-#include <QDebug>
-#include <QFont>
-#include <QVersionNumber>
-#include <QTimer>
 #include "cpp/AccountManager.h"
 #include "cpp/LogManager.h"
 #include "widgets/App.h"
@@ -24,10 +37,24 @@
 #include "widgets/AppSettings.h"
 #include "cpp/platform/WindowsAppIdentity.h"
 #include "cpp/playback/Playback.h"
+#include "cpp/daemon/DaemonHost.h"
 #include "cpp/daemon/ProcessMode.h"
+#include "cpp/ipc/IpcClient.h"
 #include "cpp/ipc/IpcProtocol.h"
+#include "cpp/webdav/WebDavStore.h"
 #include "api/MusicApiService.h"
 #include <QWKQuick/qwkquickglobal.h>
+
+#if defined(Q_OS_MACOS)
+#include "cpp/platform/mac/MacAppLifecycle.h"
+#include <mach-o/dyld.h>
+#include <vector>
+#elif defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 extern void qml_register_types_QueMusic();
 
@@ -67,37 +94,149 @@ static void setupApplicationMetadata(QApplication &application)
     application.setDesktopFileName(QStringLiteral("io.github.BroNekoX.QueMusic"));
 }
 
-
-int main(int argc, char *argv[])
+static QString currentExecutablePath(const char *argv0)
 {
-    const LaunchOptions launch = parseLaunchOptions(argc, argv);
+#if defined(Q_OS_MACOS)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::vector<char> buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            const QString raw = QFile::decodeName(buf.data());
+            const QString canonical = QFileInfo(raw).canonicalFilePath();
+            return canonical.isEmpty() ? raw : canonical;
+        }
+    }
+#elif defined(Q_OS_WIN)
+    wchar_t buf[32768];
+    const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (len > 0 && len < std::size(buf))
+        return QString::fromWCharArray(buf, static_cast<int>(len));
+#elif defined(Q_OS_LINUX)
+    const QString target = QFileInfo(QStringLiteral("/proc/self/exe")).symLinkTarget();
+    if (!target.isEmpty())
+        return target;
+#endif
+    return argv0 ? QFileInfo(QString::fromLocal8Bit(argv0)).absoluteFilePath() : QString();
+}
 
-    if (launch.ipcSelfTest) {
-        QCoreApplication app(argc, argv);
-        applyCoreMetadata(app);
-        const bool ok = runIpcSelfTest();
-        qInfo().noquote() << "[ipc-self-test]" << (ok ? "PASS" : "FAIL");
-        return ok ? 0 : 1;
+static bool probeDaemonAlive(const QString &serverName, int timeoutMs = 150)
+{
+    QLocalSocket probe;
+    probe.connectToServer(serverName, QIODevice::ReadWrite);
+    const bool ok = probe.waitForConnected(timeoutMs);
+    probe.abort();
+    return ok;
+}
+
+static bool sendShowMainWindowToDaemon(const QString &serverName,
+                                       const QString &startupFile,
+                                       int connectTimeoutMs = 150,
+                                       int replyTimeoutMs = 2000)
+{
+    QLocalSocket socket;
+    socket.connectToServer(serverName, QIODevice::ReadWrite);
+    if (!socket.waitForConnected(connectTimeoutMs)) {
+        socket.abort();
+        return false;
     }
 
-    if (launch.selfCheck) {
-        QCoreApplication app(argc, argv);
-        applyCoreMetadata(app);
+    QCborMap params;
+    if (!startupFile.isEmpty())
+        params.insert(QStringLiteral("startupFile"), startupFile);
 
-        MusicApiService *api = MusicApiService::create(nullptr, nullptr);
-        const QVariantMap report = api->selfCheck();
-        const bool ok = report.value(QStringLiteral("ok")).toBool();
-        qInfo().noquote() << "[self-check]" << (ok ? "PASS" : "FAIL")
-                          << "passed=" << report.value(QStringLiteral("passed")).toInt()
-                          << "failed=" << report.value(QStringLiteral("failed")).toInt()
-                          << "elapsed=" << report.value(QStringLiteral("elapsedMs")).toInt()
-                          << "ms";
-        const QStringList issues = report.value(QStringLiteral("issues")).toStringList();
-        for (const QString &issue : issues)
-            qWarning().noquote() << "[self-check]" << issue;
-        delete api;
-        return ok ? 0 : 1;
+    constexpr qint64 kReqId = 1;
+    const QByteArray frame = encodeFrame(makeRequest(kReqId, IpcMethod::AppShowMainWindow, params));
+    if (!frame.isEmpty()) {
+        socket.write(frame);
+        socket.flush();
+        socket.waitForBytesWritten(500);
+
+        QByteArray readBuf;
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < replyTimeoutMs) {
+            const int remaining = static_cast<int>(replyTimeoutMs - timer.elapsed());
+            if (remaining <= 0)
+                break;
+            if (socket.bytesAvailable() == 0 && !socket.waitForReadyRead(remaining))
+                break;
+            readBuf.append(socket.readAll());
+            while (true) {
+                QCborMap msg;
+                bool protoErr = false;
+                if (!tryDecodeFrame(readBuf, msg, &protoErr))
+                    break;
+                if (msg.value(IpcField::Type).toString() == IpcType::Response
+                    && msg.value(IpcField::Id).toInteger(0) == kReqId) {
+                    socket.disconnectFromServer();
+                    return true;
+                }
+            }
+        }
     }
+
+    socket.disconnectFromServer();
+    return true;
+}
+
+enum class DaemonEnsureResult {
+    LaunchUi,
+    ForwardedToExisting,
+    Failed,
+};
+
+static DaemonEnsureResult ensureDaemonRunning(const QString &exePath,
+                                              const QString &startupFile,
+                                              bool forceUiMode)
+{
+    const QString serverName = ipcServerName();
+
+    if (!forceUiMode) {
+        if (sendShowMainWindowToDaemon(serverName, startupFile, 150, 2000))
+            return DaemonEnsureResult::ForwardedToExisting;
+    } else if (probeDaemonAlive(serverName, 150)) {
+        return DaemonEnsureResult::LaunchUi;
+    }
+
+    // 使用短生命周期文件锁避免双击连点同时拉起两个 Daemon
+    QString lockDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (lockDir.isEmpty() || (!QDir(lockDir).exists() && !QDir().mkpath(lockDir)))
+        lockDir = QDir::tempPath();
+    const QString tag = QString::fromLatin1(
+        QCryptographicHash::hash(serverName.toUtf8(), QCryptographicHash::Sha256).toHex().left(12));
+    QLockFile lock(lockDir + QStringLiteral("/quemusic-daemon-launch-") + tag + QStringLiteral(".lock"));
+    lock.setStaleLockTime(10000);
+    lock.tryLock(3000);
+
+    // 拿到锁后复检一次：另一个并发启动实例可能刚刚把 Daemon 拉起
+    if (!forceUiMode) {
+        if (sendShowMainWindowToDaemon(serverName, startupFile, 150, 2000))
+            return DaemonEnsureResult::ForwardedToExisting;
+    } else if (probeDaemonAlive(serverName, 150)) {
+        return DaemonEnsureResult::LaunchUi;
+    }
+
+    if (exePath.isEmpty() || !QProcess::startDetached(exePath, {QStringLiteral("--daemon")})) {
+        qWarning() << "[Launcher] Failed to start daemon process:" << exePath;
+        return DaemonEnsureResult::Failed;
+    }
+
+    QElapsedTimer waitTimer;
+    waitTimer.start();
+    while (waitTimer.elapsed() < 4000) {
+        if (probeDaemonAlive(serverName, 50))
+            return DaemonEnsureResult::LaunchUi;
+        QThread::msleep(25);
+    }
+
+    qWarning() << "[Launcher] Timed out waiting for daemon IPC socket:" << serverName;
+    return DaemonEnsureResult::Failed;
+}
+
+static int runSingleProcess(int argc, char *argv[])
+{
+    setProcessMode(ProcessMode::SingleProcess);
 
     // AppUserModelID 必须早于 UI；注册表/快捷方式延后到事件循环
     WindowsAppIdentity::applyProcessIdentity();
@@ -143,4 +282,185 @@ int main(int argc, char *argv[])
     AppSettings::sync();
     delete MusicApiService::instance();
     return exitCode;
+}
+
+static int runDaemon(int argc, char *argv[])
+{
+    setProcessMode(ProcessMode::Daemon);
+    WindowsAppIdentity::applyProcessIdentity();
+
+    QApplication application(argc, argv);
+    application.setQuitOnLastWindowClosed(false);
+    setupApplicationMetadata(application);
+
+    const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
+
+#if defined(Q_OS_MACOS)
+    // Daemon 进程绝不显示 Dock 图标与运行圆点，仅以菜单栏托盘常驻
+    MacAppLifecycle::setDockIconVisible(false);
+#endif
+
+    LogManager::create(nullptr, nullptr);
+
+    int exitCode = 0;
+    {
+        DaemonHost host;
+        if (!host.start())
+            return 0;
+
+#if defined(Q_OS_MACOS)
+        MacAppLifecycle::installDelegate(
+            [&host] { host.showUi(); },
+            [&host] { QMetaObject::invokeMethod(&host, &DaemonHost::quitAll, Qt::QueuedConnection); });
+#endif
+
+        exitCode = application.exec();
+    }
+
+    AppSettings::sync();
+    delete MusicApiService::instance();
+    return exitCode;
+}
+
+static int runUiClient(int argc, char *argv[], const LaunchOptions &launch)
+{
+    setProcessMode(ProcessMode::UiClient);
+    WindowsAppIdentity::applyProcessIdentity();
+
+    const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    applyRenderOptions(configPath);
+
+    QApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+    QApplication application(argc, argv);
+    application.setQuitOnLastWindowClosed(false);
+
+    QQuickWindow::setDefaultAlphaBuffer(true);
+    setupApplicationMetadata(application);
+
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
+
+    QQmlEngine engine;
+    qml_register_types_QueMusic();
+    engine.addImportPath(QStringLiteral("qrc:/"));
+
+    // 必须在任何 QML Text 创建之前应用：Text 只在构造时继承应用字体
+    Style::instance()->applyGlobalFont();
+
+    // 在连接 IPC 之前预创建所有 UI 单例，保证各远程代理先订阅 IpcClient::eventReceived
+    LogManager::create(&engine, &engine);
+    Config::create(&engine, &engine);
+    AccountManager *accountManager = AccountManager::create(&engine, &engine);
+    MusicApiService::setSharedAccountManager(accountManager);
+    MusicApiService::create(nullptr, nullptr);
+    WebDavStore::create(nullptr, nullptr);
+    Playback::create(nullptr, nullptr);
+    engine.rootContext()->setContextProperty(QStringLiteral("configDir"), configPath);
+
+    QWK::registerTypes(&engine);
+    App::create(&engine, nullptr);
+
+    const QString serverName = ipcServerName();
+    bool connected = false;
+    QElapsedTimer connectClock;
+    connectClock.start();
+    while (!connected && connectClock.elapsed() < 3000) {
+        if (IpcClient::instance()->connectToServer(serverName, 500)) {
+            connected = true;
+            break;
+        }
+        QThread::msleep(30);
+    }
+    if (!connected) {
+        qWarning() << "[UI] Failed to connect to daemon IPC server:" << serverName;
+        delete MusicApiService::instance();
+        return 1;
+    }
+
+    const auto hello = IpcClient::instance()->call(
+        IpcMethod::AppHello,
+        {
+            {QStringLiteral("version"), kProtocolVersion},
+            {QStringLiteral("pid"), QCoreApplication::applicationPid()}
+        },
+        3000);
+    if (!hello.ok) {
+        qWarning() << "[UI] AppHello handshake failed:" << hello.error;
+        delete MusicApiService::instance();
+        return 1;
+    }
+
+    App::instance()->applyHelloPayload(hello.payload);
+    // 消费随 AppHello 到达的全量初始快照，确保 main.qml 实例化前所有单例状态已水合
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+
+    if (!launch.startupFile.isEmpty()) {
+        const QFileInfo fi(launch.startupFile);
+        const QString name = QUrl::fromPercentEncoding(fi.fileName().toUtf8());
+        IpcClient::instance()->notify(IpcMethod::PlaybackPlayLocalSong, {
+            {QStringLiteral("path"), launch.startupFile},
+            {QStringLiteral("name"), name}
+        });
+    }
+
+    App::instance()->showMainWindow();
+
+    // 首次运行才写注册表/快捷方式
+    QTimer::singleShot(0, &application, [] { WindowsAppIdentity::ensureShellIntegration(); });
+
+    const int exitCode = application.exec();
+    // UiClient 不调用 AppSettings::sync()，避免覆盖 Daemon 独占写入的 QueMusic.ini
+    delete MusicApiService::instance();
+    return exitCode;
+}
+
+int main(int argc, char *argv[])
+{
+    const LaunchOptions launch = parseLaunchOptions(argc, argv);
+
+    if (launch.ipcSelfTest) {
+        QCoreApplication app(argc, argv);
+        applyCoreMetadata(app);
+        const bool ok = runIpcSelfTest();
+        qInfo().noquote() << "[ipc-self-test]" << (ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (launch.selfCheck) {
+        setProcessMode(ProcessMode::SingleProcess);
+        QCoreApplication app(argc, argv);
+        applyCoreMetadata(app);
+
+        MusicApiService *api = MusicApiService::create(nullptr, nullptr);
+        const QVariantMap report = api->selfCheck();
+        const bool ok = report.value(QStringLiteral("ok")).toBool();
+        qInfo().noquote() << "[self-check]" << (ok ? "PASS" : "FAIL")
+                          << "passed=" << report.value(QStringLiteral("passed")).toInt()
+                          << "failed=" << report.value(QStringLiteral("failed")).toInt()
+                          << "elapsed=" << report.value(QStringLiteral("elapsedMs")).toInt()
+                          << "ms";
+        const QStringList issues = report.value(QStringLiteral("issues")).toStringList();
+        for (const QString &issue : issues)
+            qWarning().noquote() << "[self-check]" << issue;
+        delete api;
+        return ok ? 0 : 1;
+    }
+
+    if (launch.singleProcess)
+        return runSingleProcess(argc, argv);
+
+    if (launch.daemon)
+        return runDaemon(argc, argv);
+
+    const QString exePath = currentExecutablePath(argc > 0 ? argv[0] : nullptr);
+    const DaemonEnsureResult ensured = ensureDaemonRunning(exePath, launch.startupFile, launch.ui);
+    if (ensured == DaemonEnsureResult::ForwardedToExisting)
+        return 0;
+    if (ensured == DaemonEnsureResult::Failed)
+        return 1;
+
+    return runUiClient(argc, argv, launch);
 }

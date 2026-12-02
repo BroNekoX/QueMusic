@@ -1,10 +1,13 @@
 #pragma once
 
-#include <QGuiApplication>
+#include <QCborMap>
 #include <QClipboard>
+#include <QGuiApplication>
 #include <QObject>
 #include <QPointer>
 #include <QRect>
+#include <QSet>
+#include <QString>
 #include <QWindow>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -22,12 +25,14 @@ class App final : public QObject
     QML_SINGLETON
     Q_PROPERTY(bool mediaControlsAvailable READ mediaControlsAvailable NOTIFY mediaControlsAvailableChanged FINAL)
     Q_PROPERTY(bool mediaControlsEnabled READ mediaControlsEnabled WRITE setMediaControlsEnabled NOTIFY mediaControlsEnabledChanged FINAL)
-    Q_PROPERTY(QString mediaControlsName READ mediaControlsName CONSTANT FINAL)
+    Q_PROPERTY(QString mediaControlsName READ mediaControlsName NOTIFY mediaControlsNameChanged FINAL)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT FINAL)
 
 public:
     static App *create(QQmlEngine *engine, QJSEngine *);
     static App *instance();
+
+    void applyHelloPayload(const QCborMap &payload);
 
     bool mediaControlsAvailable() const;
     bool mediaControlsEnabled() const;
@@ -45,11 +50,18 @@ public:
 signals:
     void mediaControlsAvailableChanged();
     void mediaControlsEnabledChanged();
+    void mediaControlsNameChanged();
 
 private:
     explicit App(QQmlEngine *engine);
     ~App() override;
 
+    void onIpcEvent(const QString &event, const QCborMap &payload);
+    void applyRemoteMediaControls(const QCborMap &payload);
+    bool hasOtherVisibleWindows() const;
+    void watchFloatingWindowsForAutoExit();
+    void checkAutoExitAfterFloatingClose();
+    void exitUiToTray();
     void collapseToTray();
     void onGlobalFontChanged();
     void initTray();
@@ -71,8 +83,15 @@ private:
     QRect m_pendingGeometry;
     bool m_collapsing = false;
     bool m_quitting = false;
+    bool m_closingUi = false;
     bool m_showPending = false;
     bool m_trayTipShown = false;
+
+    bool m_remoteTrayAvailable = true;
+    bool m_remoteMediaAvailable = false;
+    bool m_remoteMediaEnabled = false;
+    QString m_remoteMediaName;
+    QSet<QObject *> m_watchedFloatingWindows;
 
 public slots:
     void copyText(const QString &text) {
