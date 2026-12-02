@@ -51,13 +51,17 @@ void TimeStretch::setSpeed(double speed)
     ensureCapacity();
 }
 
-// 按当前速度预留稳态最大驻留量
+// 按最大倍速（4x）预留稳态驻留量，保证实时回调内调速不触发堆分配
 void TimeStretch::ensureCapacity()
 {
     if (m_channels <= 0)
         return;
-    const size_t inNeed = (size_t(guardFrames()) * 4 + size_t(kMaxPushFrames)) * size_t(m_channels);
-    const size_t outNeed = size_t(guardFrames()) * 6 * size_t(m_channels);
+    const int maxHopIn = m_hopOut * 4;
+    const int maxGuard = qMax(guardFrames(), maxHopIn + (maxHopIn - m_hopOut) + m_search + m_window);
+    const size_t inNeed = (size_t(maxGuard) * 4 + size_t(kMaxPushFrames)) * size_t(m_channels);
+    // 输出驻留峰值 ≈ 单次 push 的产出（give/speed，速度 0.25 时最多 ~8 万帧），
+    // 实时回调内 insert 不得重新分配：按 24 倍 guard 留足
+    const size_t outNeed = size_t(maxGuard) * 24 * size_t(m_channels);
     const size_t prevNeed = size_t(m_corr) * size_t(m_channels);
     if (m_inBuf.capacity() < inNeed)
         m_inBuf.reserve(inNeed);

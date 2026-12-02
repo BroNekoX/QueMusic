@@ -388,8 +388,11 @@ elseif(APPLE)
     # Now Playing 后端是 Objective-C++（OBJCXX 已在文件顶部启用），单独成库，避免影响主目标的 PCH
     add_library(quemusic_media_mac STATIC
         cpp/platform/media/MacMediaSessionBackend.h
-        cpp/platform/media/MacMediaSessionBackend.mm)
+        cpp/platform/media/MacMediaSessionBackend.mm
+        cpp/platform/mac/MacPlaybackActivity.h
+        cpp/platform/mac/MacPlaybackActivity.mm)
     target_include_directories(quemusic_media_mac PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cpp/platform/media)
     target_compile_options(quemusic_media_mac PRIVATE "-fobjc-arc")
     target_link_libraries(quemusic_media_mac PUBLIC Qt6::Core
@@ -402,8 +405,8 @@ endif()
 
 # Windows：SMTC 互操作（runtimeobject）与应用身份注册（COM / 注册表）
 if(WIN32)
-    # crypt32：WebDAV 密码用 DPAPI 加密存盘；avrt：音频线程走 MMCSS 调度
-    target_link_libraries(${PROJECT_NAME} PRIVATE runtimeobject ole32 shell32 advapi32 crypt32 avrt)
+    # crypt32：WebDAV 密码用 DPAPI 加密存盘
+    target_link_libraries(${PROJECT_NAME} PRIVATE runtimeobject ole32 shell32 advapi32 crypt32)
 
     # QWindowKit 的 DLL 输出在 _deps 下，需拷到 exe 同目录，否则运行时找不到 QWKCore/QWKQuick
     # （静态库已链进 exe，无需拷贝，见上方 QUEMUSIC_QWK_RUNTIME_COPY）

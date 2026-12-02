@@ -10,7 +10,6 @@
 #include <QAudioSink>
 #include <QDir>
 #include <QFileInfo>
-#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMediaDevices>
@@ -18,30 +17,20 @@
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
+#include <QtCore/qspan.h>
 
 #include <chrono>
 #include <cstring>
 
+#if defined(Q_OS_MACOS)
+#  include "platform/mac/MacPlaybackActivity.h"
+#endif
+
 #ifdef Q_OS_WIN
 #  include <windows.h>
-#  include <avrt.h>
 
 namespace {
-// 音频渲染线程：交给 MMCSS 的 Audio 类调度，系统忙时优先保证不断音
-void markAudioThread()
-{
-    static thread_local bool marked = false;
-    if (marked)
-        return;
-    marked = true;
-    DWORD taskIndex = 0;
-    if (HANDLE handle = AvSetMmThreadCharacteristicsW(L"Audio", &taskIndex)) {
-        AvSetMmThreadPriority(handle, AVRT_PRIORITY_CRITICAL);
-        return;
-    }
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-}
-
+// 解码线程略高于普通优先级；音频输出回调已交给系统音频线程，无需自标
 void markDecodeThread()
 {
     static thread_local bool marked = false;
@@ -51,9 +40,23 @@ void markDecodeThread()
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 }
 } // namespace
+#elif defined(Q_OS_MACOS)
+#  include <pthread.h>
+#  include <sys/qos.h>
+
+namespace {
+// 解码线程提 QoS：最小化/切走焦点后不被 App Nap 与能效核压制，网络流不断供
+void markDecodeThread()
+{
+    static thread_local bool marked = false;
+    if (marked)
+        return;
+    marked = true;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+}
+} // namespace
 #else
 namespace {
-void markAudioThread() {}
 void markDecodeThread() {}
 } // namespace
 #endif
@@ -66,16 +69,20 @@ constexpr int kMaxStretchInputFrames = 24576;
 constexpr int kPollIntervalMs = 50;
 constexpr qint64 kSeekThrottleMs = 90;
 
-constexpr int kBufferMsMin = 10;
-constexpr int kBufferMsMax = 100;
-constexpr int kBufferMsDefault = 50;
-
-constexpr int kMinBufferFrames = 1024;
-
 constexpr int kClickGuardMs = 12;
 constexpr int kResumeFadeMs = 180;
 constexpr int kReconcileMs = 250;
 constexpr int kReconcileLimitMs = 20000;
+
+int normalizePeriodFrames(int frames)
+{
+    if (frames <= 0)
+        return 0;
+    int clamped = 256;
+    while (clamped < 4096 && clamped < frames)
+        clamped *= 2;
+    return clamped;
+}
 
 qint64 steadyMs()
 {
@@ -120,25 +127,6 @@ void traceAudio(const QString &text)
 }
 
 }
-
-class EngineIoDevice : public QIODevice
-{
-public:
-    explicit EngineIoDevice(AudioEngine *engine) : m_engine(engine) {}
-
-    bool isSequential() const override { return true; }
-    qint64 bytesAvailable() const override { return 1 << 20; }
-
-protected:
-    qint64 readData(char *data, qint64 maxlen) override
-    {
-        return m_engine ? m_engine->render(data, maxlen) : 0;
-    }
-    qint64 writeData(const char *, qint64) override { return 0; }
-
-private:
-    AudioEngine *m_engine;
-};
 
 AudioEngine::AudioEngine(QObject *parent)
     : QObject(parent)
@@ -195,17 +183,14 @@ AudioEngine::~AudioEngine()
         saveSettings();
         AppSettings::sync();
     }
-    m_quit.store(true);
+    m_quit.store(true, std::memory_order_release);
+    m_audioFrozen.store(false, std::memory_order_release);
     stopThread();
-    teardownSink();
+    teardownSinkSync();
+#if defined(Q_OS_MACOS)
+    MacPlaybackActivity::setActive(false);
+#endif
 
-    invokeOnOutput([this] {
-        if (m_io) {
-            m_io->close();
-            delete m_io;
-            m_io = nullptr;
-        }
-    });
     m_outputThread.quit();
     m_outputThread.wait();
 
@@ -282,12 +267,23 @@ int AudioEngine::decodeRateFor(int deviceRate) const
 
 bool AudioEngine::setupSink()
 {
-    teardownSink();
+    m_sinkOpSeq.fetch_add(1, std::memory_order_acq_rel);
+    m_sinkStarting.store(false, std::memory_order_release);
+    m_sinkRunning.store(false, std::memory_order_release);
     m_activeDeviceId.clear();
 
     const QAudioDevice device = resolveDevice();
-    if (device.isNull())
+    if (device.isNull()) {
+        m_hasSink.store(false, std::memory_order_release);
+        postToOutput([this] {
+            if (m_sink) {
+                m_sink->stop();
+                delete m_sink;
+                m_sink = nullptr;
+            }
+        });
         return false;
+    }
 
     QAudioFormat format = device.preferredFormat();
     format.setChannelCount(2);
@@ -309,53 +305,65 @@ bool AudioEngine::setupSink()
             format = requested;
     }
 
-    m_format = format;
     const int rate = format.sampleRate();
     const int channels = format.channelCount();
     m_outSampleRate.store(rate, std::memory_order_relaxed);
     m_outChannels.store(channels, std::memory_order_relaxed);
+    m_outSampleFormat.store(int(format.sampleFormat()), std::memory_order_relaxed);
+    m_hasSink.store(true, std::memory_order_release);
 
+    // 先在 GUI 线程置冻结标志，确保随后 reconfigureOutput() 写入的 m_openRequest
+    // 不会在输出线程重建环形缓冲前被解码线程抢先消费；等待停靠与重建全在输出线程异步完成。
     m_audioFrozen.store(true, std::memory_order_release);
+    markParamsPending();
 
-    if (m_thread.joinable()) {
-        for (int i = 0; i < 200 && !m_decodeParked.load(std::memory_order_acquire); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    m_decodeActive.store(false, std::memory_order_relaxed);
+    const int periodFrames = m_periodFrames;
+    postToOutput([this, device, format, rate, channels, periodFrames] {
+        if (m_sink) {
+            m_sink->stop();
+            delete m_sink;
+            m_sink = nullptr;
+        }
 
-    invokeOnOutput([this, rate, channels] {
+        if (m_decodeThreadRunning.load(std::memory_order_acquire)) {
+            for (int i = 0; i < 200
+                            && !m_decodeParked.load(std::memory_order_acquire)
+                            && !m_quit.load(std::memory_order_relaxed); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        m_decodeActive.store(false, std::memory_order_relaxed);
+
+        m_format = format;
         m_dsp.prepare(double(rate));
         m_stretch.prepare(channels, rate);
         m_stretchIn.resize(size_t(kMaxStretchInputFrames) * size_t(qMax(1, channels)));
         m_scratch.resize(size_t(kMaxChunkFrames) * size_t(qMax(1, channels)));
         for (auto &ring : m_rings)
             ring.configure(kRingSeconds * rate, channels);
-    });
 
-    m_audioFrozen.store(false, std::memory_order_release);
-    m_ringGen.store(0, std::memory_order_relaxed);
-    m_ringBaseMs.store(0.0, std::memory_order_relaxed);
+        m_ringGen.store(0, std::memory_order_relaxed);
+        m_ringBaseMs.store(0.0, std::memory_order_relaxed);
+        m_audioFrozen.store(false, std::memory_order_release);
 
-    markParamsPending();
-
-    invokeOnOutput([&] {
+        // 默认 0（自动）不调用 setNativePeriodFrameCount，保持系统默认（-1），避免部分蓝牙 A2DP
+        // 耳机强写 kAudioDevicePropertyBufferFrameSize（如 1024）导致回调假死；仅在用户显式指定时生效。
         m_sink = new QAudioSink(device, m_format);
-        m_sink->setBufferSize(qMax<qsizetype>(
-            m_format.bytesForDuration(qBound(kBufferMsMin, m_bufferMs, kBufferMsMax) * 1000),
-            m_format.bytesForFrames(kMinBufferFrames)));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        if (periodFrames > 0)
+            m_sink->setNativePeriodFrameCount(periodFrames);
+#else
+        Q_UNUSED(periodFrames);
+#endif
         m_sink->setVolume(1.0);
 
-        if (!m_io) {
-            m_io = new EngineIoDevice(this);
-            m_io->open(QIODevice::ReadOnly);
-        }
-
-        connect(m_sink, &QAudioSink::stateChanged, this, [this](QAudio::State state) {
-            auto *sink = qobject_cast<QAudioSink *>(sender());
-            if (!sink || sink != m_sink)
+        connect(m_sink, &QAudioSink::stateChanged, m_outputContext,
+                [this, sink = m_sink](QAudio::State state) {
+            if (sink != m_sink)
                 return;
-            if (state == QAudio::StoppedState && sink->error() != QAudio::NoError)
+            if (state == QAudio::StoppedState && sink->error() != QAudio::NoError) {
+                m_sinkRunning.store(false, std::memory_order_release);
                 m_sinkErrorFlag.store(true, std::memory_order_relaxed);
+            }
         });
     });
 
@@ -365,7 +373,17 @@ bool AudioEngine::setupSink()
     return true;
 }
 
-void AudioEngine::invokeOnOutput(std::function<void()> fn)
+void AudioEngine::postToOutput(std::function<void()> fn)
+{
+    if (!m_outputContext || !m_outputThread.isRunning()
+        || QThread::currentThread() == &m_outputThread) {
+        fn();
+        return;
+    }
+    QMetaObject::invokeMethod(m_outputContext, std::move(fn), Qt::QueuedConnection);
+}
+
+void AudioEngine::invokeOnOutputSync(std::function<void()> fn)
 {
     if (!m_outputContext || !m_outputThread.isRunning()
         || QThread::currentThread() == &m_outputThread) {
@@ -375,12 +393,13 @@ void AudioEngine::invokeOnOutput(std::function<void()> fn)
     QMetaObject::invokeMethod(m_outputContext, std::move(fn), Qt::BlockingQueuedConnection);
 }
 
-void AudioEngine::teardownSink()
+void AudioEngine::teardownSinkSync()
 {
+    m_sinkOpSeq.fetch_add(1, std::memory_order_acq_rel);
+    m_sinkStarting.store(false, std::memory_order_release);
     m_sinkRunning.store(false, std::memory_order_release);
-    if (!m_sink)
-        return;
-    invokeOnOutput([this] {
+    m_hasSink.store(false, std::memory_order_release);
+    invokeOnOutputSync([this] {
         if (m_sink) {
             m_sink->stop();
             delete m_sink;
@@ -391,32 +410,71 @@ void AudioEngine::teardownSink()
 
 void AudioEngine::startSink(bool flush)
 {
-    if (!m_sink || !m_io)
+    if (!m_hasSink.load(std::memory_order_acquire))
         return;
-    invokeOnOutput([this, flush] {
-        if (!m_sink || !m_io)
+    const int seq = m_sinkOpSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    m_sinkStarting.store(true, std::memory_order_release);
+    postToOutput([this, flush, seq] {
+        if (seq != m_sinkOpSeq.load(std::memory_order_acquire) || !m_sink) {
+            if (seq == m_sinkOpSeq.load(std::memory_order_acquire))
+                m_sinkStarting.store(false, std::memory_order_release);
             return;
+        }
+        // 实时回调模式：render() 直接跑在系统音频线程上（CoreAudio / WASAPI /
+        // PipeWire），不再经过 QIODevice + 中间线程 + 应用层环形缓冲的拉取链路；
+        // Qt 要求回调的 QSpan<T> 样本类型必须与 format.sampleFormat() 严格一致。
+        const auto startWithCallback = [this] {
+            switch (m_format.sampleFormat()) {
+            case QAudioFormat::Float:
+                m_sink->start([this](QSpan<float> buffer) {
+                    render(reinterpret_cast<char *>(buffer.data()), qint64(buffer.size_bytes()));
+                });
+                break;
+            case QAudioFormat::Int16:
+                m_sink->start([this](QSpan<int16_t> buffer) {
+                    render(reinterpret_cast<char *>(buffer.data()), qint64(buffer.size_bytes()));
+                });
+                break;
+            case QAudioFormat::Int32:
+                m_sink->start([this](QSpan<int32_t> buffer) {
+                    render(reinterpret_cast<char *>(buffer.data()), qint64(buffer.size_bytes()));
+                });
+                break;
+            case QAudioFormat::UInt8:
+                m_sink->start([this](QSpan<uint8_t> buffer) {
+                    render(reinterpret_cast<char *>(buffer.data()), qint64(buffer.size_bytes()));
+                });
+                break;
+            default:
+                break;
+            }
+        };
         const QAudio::State state = m_sink->state();
         if (state == QAudio::StoppedState) {
-            m_sink->start(m_io);
+            startWithCallback();
         } else if (flush) {
             m_sink->stop();
-            m_sink->start(m_io);
+            startWithCallback();
         } else if (state == QAudio::SuspendedState) {
             m_sink->resume();
         }
         const QAudio::State now = m_sink->state();
-        m_sinkRunning.store(now == QAudio::ActiveState || now == QAudio::IdleState,
-                            std::memory_order_release);
+        const bool running = (now == QAudio::ActiveState || now == QAudio::IdleState);
+        if (seq == m_sinkOpSeq.load(std::memory_order_acquire)) {
+            m_sinkRunning.store(running, std::memory_order_release);
+            m_sinkStarting.store(false, std::memory_order_release);
+        }
     });
 }
 
 void AudioEngine::stopSink()
 {
+    const int seq = m_sinkOpSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    m_sinkStarting.store(false, std::memory_order_release);
     m_sinkRunning.store(false, std::memory_order_release);
-    if (!m_sink)
-        return;
-    invokeOnOutput([this] {
+    postToOutput([this, seq] {
+        if (seq != m_sinkOpSeq.load(std::memory_order_acquire))
+            return;
         if (m_sink && m_sink->state() != QAudio::StoppedState)
             m_sink->stop();
     });
@@ -424,11 +482,12 @@ void AudioEngine::stopSink()
 
 QString AudioEngine::outputFormatName() const
 {
-    if (!m_sink)
+    if (!m_hasSink.load(std::memory_order_acquire))
         return tr("无输出设备");
-    const QString sampleFormat = (m_format.sampleFormat() == QAudioFormat::Float) ? QStringLiteral("Float32")
-                              : (m_format.sampleFormat() == QAudioFormat::Int16) ? QStringLiteral("Int16")
-                                                                                 : QStringLiteral("PCM");
+    const auto fmt = QAudioFormat::SampleFormat(m_outSampleFormat.load(std::memory_order_relaxed));
+    const QString sampleFormat = (fmt == QAudioFormat::Float) ? QStringLiteral("Float32")
+                              : (fmt == QAudioFormat::Int16) ? QStringLiteral("Int16")
+                                                             : QStringLiteral("PCM");
     return QStringLiteral("%1 · %2 Hz · %3ch")
         .arg(sampleFormat)
         .arg(m_outSampleRate.load(std::memory_order_relaxed))
@@ -576,7 +635,8 @@ void AudioEngine::reconcile()
     } else {
         m_reconcileTicks = 0;
         const bool stalled = m_playbackState != PlayingState
-                             || !m_sinkRunning.load(std::memory_order_acquire);
+                             || (!m_sinkRunning.load(std::memory_order_acquire)
+                                 && !m_sinkStarting.load(std::memory_order_acquire));
         if (stalled && m_mediaStatus != EndOfMedia && m_mediaStatus != InvalidMedia)
             startPlayback(false);
     }
@@ -588,12 +648,18 @@ void AudioEngine::pause()
     m_wantPlay.store(false, std::memory_order_release);
     if (m_playbackState != PlayingState)
         return;
-    if (m_sink)
-        invokeOnOutput([this] {
+    if (m_hasSink.load(std::memory_order_acquire)) {
+        const int seq = m_sinkOpSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+        m_sinkStarting.store(false, std::memory_order_release);
+        m_sinkRunning.store(false, std::memory_order_release);
+        postToOutput([this, seq] {
+            if (seq != m_sinkOpSeq.load(std::memory_order_acquire))
+                return;
             if (m_sink)
                 m_sink->suspend();
             m_sinkRunning.store(false, std::memory_order_release);
         });
+    }
     setPlaybackState(PausedState);
 }
 
@@ -629,6 +695,7 @@ void AudioEngine::prepareNextSource(const QUrl &url, const QVariantMap &headers)
 void AudioEngine::clearNextSource()
 {
     m_nextReady.store(false, std::memory_order_relaxed);
+    m_advanceToNextRequest.store(false, std::memory_order_release);
     QMutexLocker lock(&m_pendingUrlMutex);
     m_nextUrl.clear();
     m_nextHeaders.clear();
@@ -755,15 +822,14 @@ void AudioEngine::setOutputSampleRate(int rate)
     reconfigureOutput();
 }
 
-int AudioEngine::bufferMs() const { return m_bufferMs; }
+int AudioEngine::periodFrames() const { return m_periodFrames; }
 
-void AudioEngine::setBufferMs(int ms)
+void AudioEngine::setPeriodFrames(int frames)
 {
-
-    const int clamped = ms <= 0 ? kBufferMsDefault : qBound(kBufferMsMin, ms, kBufferMsMax);
-    if (m_bufferMs == clamped)
+    const int normalized = normalizePeriodFrames(frames);
+    if (m_periodFrames == normalized)
         return;
-    m_bufferMs = clamped;
+    m_periodFrames = normalized;
     scheduleSave();
     reconfigureOutput();
 }
@@ -790,7 +856,6 @@ void AudioEngine::reconfigureOutput()
 {
     const PlaybackState prev = m_playbackState;
     const qint64 pos = position();
-    stopSink();
     if (!setupSink()) {
         setPlaybackState(StoppedState);
         emit outputFormatChanged();
@@ -805,6 +870,7 @@ void AudioEngine::reconfigureOutput()
     {
         QMutexLocker lock(&m_pendingUrlMutex);
         m_pendingUrl = m_source;
+        m_pendingHeaders = m_sourceHeaders;
         m_pendingEpoch = m_sourceEpoch.load(std::memory_order_acquire);
     }
     m_positionMs.store(pos, std::memory_order_relaxed);
@@ -895,6 +961,10 @@ void AudioEngine::setPlaybackState(PlaybackState state)
     const bool wasPlaying = (m_playbackState == PlayingState);
     m_playbackState = state;
     m_playingFlag.store(state == PlayingState, std::memory_order_relaxed);
+#if defined(Q_OS_MACOS)
+    // 播放期间向系统声明延迟敏感活动：窗口最小化 / 切走焦点时不被 App Nap 节流
+    MacPlaybackActivity::setActive(state == PlayingState);
+#endif
     traceAudio(QStringLiteral("state=%1 loaded=%2 sink=%3")
                    .arg(int(state)).arg(loaded()).arg(m_sinkRunning.load()));
     emit playbackStateChanged();
@@ -937,6 +1007,8 @@ void AudioEngine::emitError(int code, const QString &message)
 void AudioEngine::reportSinkError()
 {
     if (!m_sinkErrorFlag.exchange(false, std::memory_order_relaxed))
+        return;
+    if (!m_wantPlay.load(std::memory_order_acquire) && m_playbackState != PlayingState)
         return;
     const qint64 now = steadyMs();
     if (now - m_lastSinkErrorMs < 3000)
@@ -1030,7 +1102,6 @@ void AudioEngine::applyPendingParams()
 
 qint64 AudioEngine::render(char *data, qint64 maxlen)
 {
-    markAudioThread();
     const int channels = qMax(1, m_outChannels.load(std::memory_order_relaxed));
     const int rate = qMax(8000, m_outSampleRate.load(std::memory_order_relaxed));
     const QAudioFormat::SampleFormat sampleFormat = m_format.sampleFormat();
@@ -1039,11 +1110,9 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
     const int bytesPerSample = int(qMax<qsizetype>(1, m_format.bytesPerSample()));
     const int frameBytes = channels * bytesPerSample;
 
-    int frames = int(maxlen / frameBytes);
+    const int frames = int(maxlen / frameBytes);
     if (frames <= 0)
         return 0;
-    if (frames > kMaxChunkFrames)
-        frames = kMaxChunkFrames;
 
     if (!m_loaded.load(std::memory_order_acquire)) {
         std::memset(data, 0, size_t(frames) * size_t(frameBytes));
@@ -1165,28 +1234,12 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
             && m_decodeEof.load(std::memory_order_relaxed)
             && m_playingFlag.load(std::memory_order_relaxed)
             && !m_autoSwitchPending.load(std::memory_order_acquire)) {
+            // 实时音频回调内零锁、零内存分配：只置原子标志，由解码线程取下一首 URL 并打开
             if (m_nextReady.exchange(false, std::memory_order_acq_rel)) {
-                QUrl nextUrl;
-                QVariantMap nextHeaders;
-                {
-                    QMutexLocker lock(&m_pendingUrlMutex);
-                    nextUrl = m_nextUrl;
-                    nextHeaders = m_nextHeaders;
-                    m_nextUrl.clear();
-                    m_nextHeaders.clear();
-                    m_pendingUrl = nextUrl;
-                    m_pendingHeaders = nextHeaders;
-                    m_pendingEpoch = m_sourceEpoch.load(std::memory_order_acquire);
-                }
-                if (nextUrl.isEmpty()) {
-                    m_drained.store(true, std::memory_order_relaxed);
-                } else {
-                    m_pendingSeekMs.store(0, std::memory_order_release);
-                    m_autoSwitchPending.store(true, std::memory_order_release);
-                    m_openRequest.store(true, std::memory_order_relaxed);
-                    m_drained.store(false, std::memory_order_relaxed);
-                    m_advancePending.store(true, std::memory_order_release);
-                }
+                m_pendingSeekMs.store(0, std::memory_order_release);
+                m_autoSwitchPending.store(true, std::memory_order_release);
+                m_drained.store(false, std::memory_order_relaxed);
+                m_advanceToNextRequest.store(true, std::memory_order_release);
             } else {
                 m_drained.store(true, std::memory_order_relaxed);
             }
@@ -1235,6 +1288,7 @@ void AudioEngine::stopThread()
 
 void AudioEngine::decodeLoop()
 {
+    m_decodeThreadRunning.store(true, std::memory_order_release);
     markDecodeThread();
     std::vector<float> buffer(size_t(kMaxChunkFrames) * 2);
 
@@ -1247,17 +1301,37 @@ void AudioEngine::decodeLoop()
         }
         m_decodeParked.store(false, std::memory_order_release);
 
-        if (m_openRequest.exchange(false, std::memory_order_relaxed)) {
-            QMetaObject::invokeMethod(this, [this] { setLoaded(false); }, Qt::QueuedConnection);
+        const bool openManual = m_openRequest.exchange(false, std::memory_order_relaxed);
+        const bool openNext = m_advanceToNextRequest.exchange(false, std::memory_order_acq_rel);
+        if (openManual || openNext) {
             QUrl url;
             QVariantMap headers;
             int epoch = 0;
-            {
+            if (openManual) {
                 QMutexLocker lock(&m_pendingUrlMutex);
                 url = m_pendingUrl;
                 headers = m_pendingHeaders;
                 epoch = m_pendingEpoch;
+            } else {
+                {
+                    QMutexLocker lock(&m_pendingUrlMutex);
+                    url = std::move(m_nextUrl);
+                    headers = std::move(m_nextHeaders);
+                    m_nextUrl.clear();
+                    m_nextHeaders.clear();
+                    m_pendingUrl = url;
+                    m_pendingHeaders = headers;
+                    epoch = m_sourceEpoch.load(std::memory_order_acquire);
+                    m_pendingEpoch = epoch;
+                }
+                if (url.isEmpty()) {
+                    m_autoSwitchPending.store(false, std::memory_order_release);
+                    m_drained.store(true, std::memory_order_relaxed);
+                    continue;
+                }
+                m_advancePending.store(true, std::memory_order_release);
             }
+            QMetaObject::invokeMethod(this, [this] { setLoaded(false); }, Qt::QueuedConnection);
             const int channels = qMax(1, m_outChannels.load(std::memory_order_relaxed));
             const int rate = qMax(8000, m_outSampleRate.load(std::memory_order_relaxed));
             const int targetRate = decodeRateFor(rate);
@@ -1347,6 +1421,8 @@ void AudioEngine::decodeLoop()
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     }
+    m_decodeParked.store(false, std::memory_order_release);
+    m_decodeThreadRunning.store(false, std::memory_order_release);
 }
 
 void AudioEngine::setEqEnabled(bool on)
@@ -1626,10 +1702,8 @@ void AudioEngine::loadSettings()
                        std::memory_order_relaxed);
     m_eq.masterEnabled = AppSettings::value(QStringLiteral("AudioDsp"), QStringLiteral("dspEnabled"), true).toBool();
     m_requestedRate = qBound(0, AppSettings::value(QStringLiteral("AudioDsp"), QStringLiteral("outputSampleRate"), 0).toInt(), 384000);
-    {
-        const int saved = AppSettings::value(QStringLiteral("AudioDsp"), QStringLiteral("outputBufferMs"), 0).toInt();
-        m_bufferMs = saved <= 0 ? kBufferMsDefault : qBound(kBufferMsMin, saved, kBufferMsMax);
-    }
+    m_periodFrames = normalizePeriodFrames(
+        AppSettings::value(QStringLiteral("AudioDsp"), QStringLiteral("nativePeriodFrames"), 0).toInt());
 
     m_deviceId = AppSettings::value(QStringLiteral("AudioOutput"), QStringLiteral("deviceId")).toString();
 }
@@ -1665,7 +1739,7 @@ void AudioEngine::saveSettings()
     AppSettings::setValue(QStringLiteral("AudioDsp"), QStringLiteral("limiterDb"), m_eq.limiterThresholdDb);
     AppSettings::setValue(QStringLiteral("AudioDsp"), QStringLiteral("dspEnabled"), dspEnabled());
     AppSettings::setValue(QStringLiteral("AudioDsp"), QStringLiteral("outputSampleRate"), m_requestedRate);
-    AppSettings::setValue(QStringLiteral("AudioDsp"), QStringLiteral("outputBufferMs"), m_bufferMs);
+    AppSettings::setValue(QStringLiteral("AudioDsp"), QStringLiteral("nativePeriodFrames"), m_periodFrames);
     AppSettings::setValue(QStringLiteral("AudioDsp"), QStringLiteral("pitchSemitones"), m_pitchSemitones);
     AppSettings::setValue(QStringLiteral("AudioOutput"), QStringLiteral("deviceId"), m_deviceId);
 

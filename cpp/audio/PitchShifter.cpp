@@ -13,7 +13,8 @@ void PitchShifter::prepare(int channels, int sampleRate)
     m_channels = qBound(1, channels, 2);
     m_stretch.prepare(m_channels, sampleRate);
     m_buf.clear();
-    m_buf.reserve(size_t(16384) * size_t(m_channels));
+    // 预留足够容量，避免实时音频回调内 push/pull 触发堆重分配
+    m_buf.reserve(size_t(32768) * size_t(m_channels));
     m_offset = 0;
     m_pos = 0.0;
     setRatios(m_speed, m_pitch);

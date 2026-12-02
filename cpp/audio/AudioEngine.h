@@ -28,9 +28,7 @@
 #include <vector>
 
 class QAudioSink;
-class QIODevice;
 class QTimer;
-class EngineIoDevice;
 
 class AudioEngine : public QObject
 {
@@ -73,7 +71,7 @@ class AudioEngine : public QObject
 
     Q_PROPERTY(int outputSampleRate READ outputSampleRate WRITE setOutputSampleRate NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(int decodeSampleRate READ decodeSampleRate NOTIFY outputFormatChanged FINAL)
-    Q_PROPERTY(int bufferMs READ bufferMs WRITE setBufferMs NOTIFY outputFormatChanged FINAL)
+    Q_PROPERTY(int periodFrames READ periodFrames WRITE setPeriodFrames NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(QString outputFormatName READ outputFormatName NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(bool dspEnabled READ dspEnabled WRITE setDspEnabled NOTIFY dspChanged FINAL)
     Q_PROPERTY(bool dspActive READ dspActive NOTIFY dspChanged FINAL)
@@ -166,8 +164,8 @@ public:
     int outputSampleRate() const { return m_outSampleRate.load(std::memory_order_relaxed); }
     void setOutputSampleRate(int rate);
     int decodeSampleRate() const { return m_decodeRate.load(std::memory_order_relaxed); }
-    int bufferMs() const;
-    void setBufferMs(int ms);
+    int periodFrames() const;
+    void setPeriodFrames(int frames);
     QString outputFormatName() const;
     bool dspEnabled() const { return m_eq.masterEnabled; }
     void setDspEnabled(bool on);
@@ -263,8 +261,6 @@ signals:
     void limiterChanged();
 
 private:
-    friend class EngineIoDevice;
-
     struct EqParams
     {
         bool enabled = false;
@@ -291,7 +287,7 @@ private:
     void startThread();
     void stopThread();
     bool setupSink();
-    void teardownSink();
+    void teardownSinkSync();
     void ensureOpen();
     void armReconcile();
     void reconcile();
@@ -300,7 +296,8 @@ private:
     void applyPendingParams();
     void reconfigureOutput();
     int decodeRateFor(int deviceRate) const;
-    void invokeOnOutput(std::function<void()> fn);
+    void postToOutput(std::function<void()> fn);
+    void invokeOnOutputSync(std::function<void()> fn);
     void publishSpectrumHandle(std::shared_ptr<AudioSpectrumSinkHandle> handle);
 
     std::shared_ptr<AudioSpectrumSinkHandle> acquireSpectrumHandle();
@@ -333,6 +330,7 @@ private:
     QUrl m_nextUrl;
     QVariantMap m_nextHeaders;
     std::atomic<bool> m_nextReady{false};
+    std::atomic<bool> m_advanceToNextRequest{false};
     std::atomic<bool> m_autoSwitchPending{false};
     std::function<void()> m_advanceCallback;
     std::atomic<bool> m_advancePending{false};
@@ -342,6 +340,9 @@ private:
     std::atomic<bool> m_loaded{false};
     std::atomic<bool> m_wantPlay{false};
     std::atomic<bool> m_sinkRunning{false};
+    std::atomic<bool> m_sinkStarting{false};
+    std::atomic<bool> m_hasSink{false};
+    std::atomic<int> m_sinkOpSeq{0};
     std::atomic<int> m_sourceEpoch{0};
     FfmpegDecoder::Meta m_meta;
 
@@ -368,13 +369,13 @@ private:
     QThread m_outputThread;
     QObject *m_outputContext = nullptr;
     QAudioSink *m_sink = nullptr;
-    EngineIoDevice *m_io = nullptr;
     QAudioFormat m_format;
     std::atomic<int> m_outSampleRate{48000};
     std::atomic<int> m_outChannels{2};
+    std::atomic<int> m_outSampleFormat{int(QAudioFormat::Float)};
     std::atomic<int> m_decodeRate{48000};
     int m_requestedRate = 0;
-    int m_bufferMs = 0;
+    int m_periodFrames = 0;
 
     AudioRing m_rings[2];
     std::atomic<int> m_ringGen{0};
@@ -423,6 +424,7 @@ private:
 
     std::atomic<bool> m_audioFrozen{false};
     std::atomic<bool> m_decodeParked{false};
+    std::atomic<bool> m_decodeThreadRunning{false};
 
     QTimer *m_pollTimer = nullptr;
     QTimer *m_saveTimer = nullptr;

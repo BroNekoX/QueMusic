@@ -19,6 +19,7 @@ Column {
     readonly property int trackTop: 6
     readonly property int trackHeight: faderHeight - 40
     readonly property list<int> sampleRates: [0, 44100, 48000, 88200, 96000, 192000]
+    readonly property list<int> periodFrameOptions: [0, 256, 512, 1024, 2048, 4096]
     property color cardColor: Theme.primaryColor
     property int display: 0
     property int controlWidth
@@ -57,7 +58,8 @@ Column {
                 color: Theme.textColor
                 verticalAlignment: Text.AlignVCenter
                 text: panel.engine
-                      ? "解码 " + panel.engine.decodeSampleRate + " Hz · 缓冲 " + panel.engine.bufferMs + " ms"
+                      ? "解码 " + panel.engine.decodeSampleRate + " Hz · 周期 "
+                        + (panel.engine.periodFrames > 0 ? panel.engine.periodFrames + " 帧" : "自动")
                       : ""
             }
             Text {
@@ -114,20 +116,17 @@ Column {
             }
 
             SettingItemCard {
-                label: "输出缓冲"
-                tip: "范围 10-100 ms，越小延迟越低；默认 30 ms"
+                label: "输出周期"
+                tip: "默认自动交由系统与设备协商（蓝牙设备建议保持自动）；改此项会重开输出"
                 width: panel.controlWidth
-                QSlider {
-                    live: false
-                    from: 10
-                    to: 100
-                    stepSize: 10
-                    leftText: true
-                    valueText: value + " ms"
-                    value: panel.engine ? panel.engine.bufferMs : 30
-                    onMoved: {
+                QDrop {
+                    choice: panel.engine
+                            ? Math.max(0, panel.periodFrameOptions.indexOf(panel.engine.periodFrames))
+                            : 0
+                    model: ["自动（推荐）", "256 帧", "512 帧", "1024 帧", "2048 帧", "4096 帧"]
+                    onTransformed: (choiced) => {
                         if (panel.engine)
-                            panel.engine.bufferMs = value
+                            panel.engine.periodFrames = panel.periodFrameOptions[choiced]
                     }
                 }
             }
