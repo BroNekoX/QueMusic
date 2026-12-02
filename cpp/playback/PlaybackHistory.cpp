@@ -3,9 +3,15 @@
 
 #include "PlaybackHistory.h"
 
-#include "Config.h"
 #include "AppSettings.h"
+#include "Config.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
+#include "proxy/QueueModelRemote.h"
 
+#include <QCborArray>
+#include <QCborValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -13,6 +19,8 @@
 PlaybackHistory::PlaybackHistory(QObject *parent)
     : QAbstractListModel(parent)
 {
+    if (isUiClient())
+        m_remote = new PlaybackHistoryRemote(this, this);
 }
 
 int PlaybackHistory::rowCount(const QModelIndex &parent) const
@@ -68,26 +76,9 @@ QVariantMap PlaybackHistory::get(int index) const
 
 void PlaybackHistory::add(const HistoryEntry &entry)
 {
-    if (entry.path.isEmpty())
+    if (isUiClient())
         return;
-    for (int i = 0; i < m_entries.size(); ++i) {
-        if (m_entries.at(i).path != entry.path)
-            continue;
-        if (i == 0) {
-            m_entries[0] = entry;
-            emit dataChanged(index(0), index(0));
-            return;
-        }
-        beginRemoveRows(QModelIndex(), i, i);
-        m_entries.removeAt(i);
-        endRemoveRows();
-        break;
-    }
-    beginInsertRows(QModelIndex(), 0, 0);
-    m_entries.prepend(entry);
-    endInsertRows();
-    trim();
-    emit countChanged();
+    applyRemoteAdd(entry);
 }
 
 void PlaybackHistory::remove(int index, int count)
@@ -95,26 +86,41 @@ void PlaybackHistory::remove(int index, int count)
     if (index < 0 || count <= 0 || index >= m_entries.size())
         return;
     count = qMin(count, int(m_entries.size()) - index);
-    beginRemoveRows(QModelIndex(), index, index + count - 1);
-    m_entries.remove(index, count);
-    endRemoveRows();
-    emit countChanged();
+    applyRemoteRemove(index, count);
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->noteOptimisticRemove(index, count);
+        IpcClient::instance()->notify(IpcMethod::HistoryRemove, {
+            {QStringLiteral("index"), index},
+            {QStringLiteral("count"), count}
+        });
+        return;
+    }
     save();
 }
 
 void PlaybackHistory::clear()
 {
+    if (isUiClient()) {
+        if (!m_entries.isEmpty()) {
+            applyRemoteClear();
+            if (m_remote)
+                m_remote->noteOptimisticClear();
+        }
+        IpcClient::instance()->notify(IpcMethod::HistoryClear);
+        return;
+    }
     if (m_entries.isEmpty())
         return;
-    beginResetModel();
-    m_entries.clear();
-    endResetModel();
-    emit countChanged();
+    applyRemoteClear();
     save();
 }
 
 void PlaybackHistory::load()
 {
+    if (isUiClient())
+        return;
+
     const QString json = Config::instance()->playHistory();
     const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8());
     const QJsonArray array = document.isArray() ? document.array() : QJsonArray();
@@ -145,6 +151,9 @@ void PlaybackHistory::load()
 
 void PlaybackHistory::save()
 {
+    if (isUiClient())
+        return;
+
     QJsonArray array;
     for (const HistoryEntry &entry : std::as_const(m_entries)) {
         array.append(QJsonObject{
@@ -169,5 +178,104 @@ void PlaybackHistory::trim()
     beginRemoveRows(QModelIndex(), m_limit, int(m_entries.size()) - 1);
     m_entries.resize(m_limit);
     endRemoveRows();
+    emit countChanged();
+}
+
+QCborMap PlaybackHistory::entryToCbor(const HistoryEntry &entry)
+{
+    return {
+        {QStringLiteral("title"), entry.title},
+        {QStringLiteral("artist"), entry.artist},
+        {QStringLiteral("path"), entry.path},
+        {QStringLiteral("cover"), entry.cover},
+        {QStringLiteral("source"), entry.source},
+        {QStringLiteral("duration"), entry.duration},
+        {QStringLiteral("time"), entry.time}
+    };
+}
+
+HistoryEntry PlaybackHistory::entryFromCbor(const QCborMap &map)
+{
+    HistoryEntry entry;
+    entry.title = map.value(QStringLiteral("title")).toString();
+    entry.artist = map.value(QStringLiteral("artist")).toString();
+    entry.path = map.value(QStringLiteral("path")).toString();
+    entry.cover = map.value(QStringLiteral("cover")).toString();
+    entry.source = int(map.value(QStringLiteral("source")).toInteger(-1));
+    entry.duration = int(map.value(QStringLiteral("duration")).toInteger(0));
+    entry.time = map.value(QStringLiteral("time")).toInteger(0);
+    return entry;
+}
+
+QCborMap PlaybackHistory::buildSnapshot() const
+{
+    QCborArray entries;
+    for (const HistoryEntry &entry : m_entries)
+        entries.append(entryToCbor(entry));
+    return {
+        {QStringLiteral("entries"), entries},
+        {QStringLiteral("limit"), m_limit}
+    };
+}
+
+void PlaybackHistory::applyRemoteReset(const QVector<HistoryEntry> &entries, int limit)
+{
+    if (limit >= 20)
+        m_limit = limit;
+    QVector<HistoryEntry> bounded = entries;
+    if (bounded.size() > m_limit)
+        bounded.resize(m_limit);
+    if (m_entries == bounded)
+        return;
+    const int previousCount = int(m_entries.size());
+    beginResetModel();
+    m_entries = std::move(bounded);
+    endResetModel();
+    if (previousCount != int(m_entries.size()))
+        emit countChanged();
+}
+
+void PlaybackHistory::applyRemoteAdd(const HistoryEntry &entry)
+{
+    if (entry.path.isEmpty())
+        return;
+    for (int i = 0; i < m_entries.size(); ++i) {
+        if (m_entries.at(i).path != entry.path)
+            continue;
+        if (i == 0) {
+            m_entries[0] = entry;
+            emit dataChanged(index(0), index(0));
+            return;
+        }
+        beginRemoveRows(QModelIndex(), i, i);
+        m_entries.removeAt(i);
+        endRemoveRows();
+        break;
+    }
+    beginInsertRows(QModelIndex(), 0, 0);
+    m_entries.prepend(entry);
+    endInsertRows();
+    trim();
+    emit countChanged();
+}
+
+void PlaybackHistory::applyRemoteRemove(int index, int count)
+{
+    if (index < 0 || count <= 0 || index >= m_entries.size())
+        return;
+    count = qMin(count, int(m_entries.size()) - index);
+    beginRemoveRows(QModelIndex(), index, index + count - 1);
+    m_entries.remove(index, count);
+    endRemoveRows();
+    emit countChanged();
+}
+
+void PlaybackHistory::applyRemoteClear()
+{
+    if (m_entries.isEmpty())
+        return;
+    beginResetModel();
+    m_entries.clear();
+    endResetModel();
     emit countChanged();
 }

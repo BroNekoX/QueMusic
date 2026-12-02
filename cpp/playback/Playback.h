@@ -8,6 +8,7 @@
 #include "PlaybackHistory.h"
 #include "audio/AudioEngine.h"
 
+#include <QCborMap>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -19,6 +20,7 @@
 #include <atomic>
 
 class MusicApiService;
+class PlaybackRemote;
 class QQmlEngine;
 class QJSEngine;
 
@@ -70,8 +72,8 @@ public:
 
     int count() const { return m_queue.count(); }
     bool inplay() const { return m_inplay; }
-    bool isLoaded() const { return m_engine.loaded(); }
-    bool isLoading() const { return m_inplay && !m_engine.loaded(); }
+    bool isLoaded() const { return m_remote ? m_remoteLoaded : m_engine.loaded(); }
+    bool isLoading() const { return m_remote ? m_remoteLoading : (m_inplay && !m_engine.loaded()); }
     int cycleIndex() const { return m_cycle; }
     void setCycleIndex(int index);
     QString cycleIcon() const;
@@ -125,6 +127,10 @@ public:
     Q_INVOKABLE QString sourceText(int source) const;
     Q_INVOKABLE QString fmt(qint64 ms) const;
 
+    // 序列化与远程状态同步接口（供 Daemon RPC 与 UiClient Proxy 使用）
+    QCborMap buildSnapshot() const;
+    void applyRemoteState(const QCborMap &state);
+
 signals:
     void countChanged();
     void inplayChanged();
@@ -143,6 +149,8 @@ signals:
     void warned(const QString &text, int type);
 
 private:
+    friend class PlaybackRemote;
+
     struct Ready {
         int index = -1;
         QueueTrack track;
@@ -232,4 +240,9 @@ private:
     int m_sleepRemain = 0;
     int m_abA = -1;
     int m_abB = -1;
+
+    PlaybackRemote *m_remote = nullptr;
+    bool m_remoteLoaded = false;
+    bool m_remoteLoading = false;
+    QString m_remoteSleepLabel;
 };

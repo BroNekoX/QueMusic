@@ -5,6 +5,8 @@
 #define QUEUEMODEL_H
 
 #include <QAbstractListModel>
+#include <QCborArray>
+#include <QCborMap>
 #include <QDateTime>
 #include <QHash>
 #include <QString>
@@ -14,11 +16,15 @@
 
 #include <atomic>
 
+class QueueModelRemote;
+
 struct QueueTrack {
     QString name;
     QString path;
     QString songer;
     int source = -1;
+
+    bool operator==(const QueueTrack &other) const = default;
 
     static QueueTrack fromMap(const QVariantMap &item)
     {
@@ -55,6 +61,15 @@ public:
         CreatedAtRole
     };
 
+    struct Item {
+        int id = -1;
+        QString name;
+        int songCount = 0;
+        QDateTime createdAt;
+
+        bool operator==(const Item &other) const = default;
+    };
+
     explicit SavedPlaylistsModel(QObject *parent = nullptr);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -63,18 +78,17 @@ public:
 
     Q_INVOKABLE void reload();
 
+    static QCborMap itemToCbor(const Item &item);
+    static Item itemFromCbor(const QCborMap &map);
+    QCborArray toCborArray() const;
+    static QVector<Item> fromCborArray(const QCborArray &array);
+    void applyRemoteRows(const QVector<Item> &rows);
+
 signals:
     void countChanged();
     void loaded();
 
 private:
-    struct Item {
-        int id = -1;
-        QString name;
-        int songCount = 0;
-        QDateTime createdAt;
-    };
-
     void applyRows(quint64 generation, const QVector<Item> &rows);
 
     QVector<Item> m_items;
@@ -108,6 +122,9 @@ public:
 
     Q_INVOKABLE void load(int playlistId);
     Q_INVOKABLE void clear();
+
+    QCborMap buildSnapshot() const;
+    void applyRemoteSongs(int playlistId, const QString &name, const QVector<QueueTrack> &songs);
 
 signals:
     void countChanged();
@@ -174,6 +191,22 @@ public:
     SavedPlaylistsModel *savedPlaylists() const { return m_savedPlaylists; }
     PlaylistPreviewModel *playlistPreview() const { return m_preview; }
 
+    // 序列化与远程镜像同步接口（供 Daemon RPC 与 UiClient Proxy 使用）
+    static QCborMap itemToCbor(const QueueTrack &track);
+    static QueueTrack itemFromCbor(const QCborMap &map);
+    QCborMap buildSnapshot() const;
+
+    void applyOptimisticAppend(const QueueTrack &track);
+    void applyRemoteReset(const QVector<QueueTrack> &tracks, int playListIndex = -1,
+                          bool hasPlayListIndex = true);
+    void applyRemoteAppend(const QueueTrack &track);
+    void applyRemoteAppendBatch(const QVector<QueueTrack> &tracks, bool skipExisting = true);
+    void applyRemoteInsert(int index, const QueueTrack &track);
+    void applyRemoteMoveTo(int from, int to);
+    void applyRemoteRemove(int index, int count = 1);
+    void applyRemoteClear();
+    void applyRemotePlayListIndex(int index);
+
 signals:
     void countChanged();
     void contentsChanged();
@@ -185,6 +218,8 @@ signals:
     void playlistError(const QString &message);
 
 private:
+    friend class QueueModelRemote;
+
     void rebuildIndex();
     void appendIndex(int first);
     void reindexFrom(int index);
@@ -194,6 +229,7 @@ private:
     int m_playListIndex = -1;
     SavedPlaylistsModel *m_savedPlaylists = nullptr;
     PlaylistPreviewModel *m_preview = nullptr;
+    QueueModelRemote *m_remote = nullptr;
 };
 
 #endif

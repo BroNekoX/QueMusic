@@ -3,12 +3,15 @@
 
 #include "Playback.h"
 
+#include "AppSettings.h"
 #include "Config.h"
 #include "MusicApiService.h"
-#include "AppSettings.h"
+#include "daemon/ProcessMode.h"
+#include "proxy/PlaybackRemote.h"
 #include "webdav/WebDavCache.h"
 #include "webdav/WebDavStore.h"
 
+#include <QCborValue>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFileInfo>
@@ -40,15 +43,35 @@ Playback::Playback(QObject *parent)
     m_muted = config->muted();
     m_cycle = qBound(0, config->cycleIndex(), 3);
     m_volumeStepPercent = qBound(1, config->volumeStep(), 50);
-    m_fadeEnabled = config->fadeEnabled();
-    m_fadeMs = qBound(0, config->fadeMs(), 2000);
-    m_shuffleAvoid = qMax(0, config->shuffleAvoid());
-    m_historyLimit = qMax(20, config->historyLimit());
 
     m_cover = new CoverHelper(this);
     QQmlEngine::setObjectOwnership(m_cover, QQmlEngine::CppOwnership);
     if (!config->cacheUrl().isEmpty())
         m_cover->setCacheDir(config->cacheUrl());
+    connect(config, &Config::cacheUrlChanged, this, [this, config] {
+        m_cover->setCacheDir(config->cacheUrl());
+    });
+    connect(&m_queue, &QueueModel::countChanged, this, &Playback::countChanged);
+
+    if (isUiClient()) {
+        connect(&m_engine, &AudioEngine::loadedChanged, this, [this] {
+            const bool loaded = m_engine.loaded();
+            const bool loading = m_inplay && !loaded;
+            if (m_remoteLoaded != loaded || m_remoteLoading != loading) {
+                m_remoteLoaded = loaded;
+                m_remoteLoading = loading;
+                emit isLoadedChanged();
+            }
+        });
+        m_remote = new PlaybackRemote(this, this);
+        return;
+    }
+
+    m_fadeEnabled = config->fadeEnabled();
+    m_fadeMs = qBound(0, config->fadeMs(), 2000);
+    m_shuffleAvoid = qMax(0, config->shuffleAvoid());
+    m_historyLimit = qMax(20, config->historyLimit());
+
     m_history.setLimit(m_historyLimit);
     m_history.load();
     m_cursor.setTracks(m_queue.tracks());
@@ -102,12 +125,8 @@ Playback::Playback(QObject *parent)
         m_historyLimit = qMax(20, config->historyLimit());
         m_history.setLimit(m_historyLimit);
     });
-    connect(config, &Config::cacheUrlChanged, this, [this, config] {
-        m_cover->setCacheDir(config->cacheUrl());
-    });
     connect(m_cover, &CoverHelper::localCoverReady, this, &Playback::onLocalCoverReady);
 
-    connect(&m_queue, &QueueModel::countChanged, this, &Playback::countChanged);
     connect(&m_queue, &QueueModel::contentsChanged, this, &Playback::onQueueChanged);
     connect(&m_engine, &AudioEngine::mediaStatusChanged, this, &Playback::onEngineMediaStatusChanged);
     connect(&m_engine, &AudioEngine::positionChanged, this, &Playback::onEnginePositionChanged);
@@ -144,6 +163,8 @@ Playback::~Playback()
 {
     if (s_instance == this)
         s_instance = nullptr;
+    if (isUiClient())
+        return;
     saveQueue();
     m_engine.stop();
     m_engine.setTrackAdvancedCallback({});
@@ -163,7 +184,7 @@ Playback *Playback::create(QQmlEngine *, QJSEngine *)
 void Playback::notifyApiReady(MusicApiService *api)
 {
     Q_UNUSED(api);
-    if (s_instance)
+    if (s_instance && !isUiClient())
         s_instance->bindApi();
 }
 
@@ -205,6 +226,11 @@ void Playback::setVolume(qreal value)
     if (qFuzzyCompare(m_volume, clamped))
         return;
     m_volume = clamped;
+    if (m_remote) {
+        emit volumeChanged();
+        m_remote->setVolume(clamped);
+        return;
+    }
     updateVolume();
     Config::instance()->set_musicVolume(m_volume);
     emit volumeChanged();
@@ -217,6 +243,15 @@ void Playback::updateVolume()
 
 void Playback::stepVolume(qreal delta)
 {
+    if (m_remote) {
+        const qreal clamped = qBound(0.0, m_volume + delta, 1.0);
+        if (!qFuzzyCompare(m_volume, clamped)) {
+            m_volume = clamped;
+            emit volumeChanged();
+        }
+        m_remote->stepVolume(delta);
+        return;
+    }
     setVolume(m_volume + delta);
 }
 
@@ -225,6 +260,12 @@ void Playback::setMuted(bool muted)
     if (m_muted == muted)
         return;
     m_muted = muted;
+    if (m_remote) {
+        emit mutedChanged();
+        emit volumeChanged();
+        m_remote->setMuted(muted);
+        return;
+    }
     updateVolume();
     Config::instance()->set_muted(m_muted);
     emit mutedChanged();
@@ -233,11 +274,22 @@ void Playback::setMuted(bool muted)
 
 void Playback::toggleMute()
 {
+    if (m_remote) {
+        m_muted = !m_muted;
+        emit mutedChanged();
+        emit volumeChanged();
+        m_remote->toggleMute();
+        return;
+    }
     setMuted(!m_muted);
 }
 
 void Playback::playIndex(int index)
 {
+    if (m_remote) {
+        m_remote->playIndex(index);
+        return;
+    }
     if (index < 0 || index >= m_queue.count())
         return;
     const QueueTrack track = m_queue.trackAt(index);
@@ -513,6 +565,10 @@ void Playback::recordHistory()
 
 void Playback::next(bool random)
 {
+    if (m_remote) {
+        m_remote->next(random);
+        return;
+    }
     const int index = m_cursor.takeManual(random);
     if (index >= 0)
         playIndex(index);
@@ -520,6 +576,10 @@ void Playback::next(bool random)
 
 void Playback::previous()
 {
+    if (m_remote) {
+        m_remote->previous();
+        return;
+    }
     const int index = m_cursor.takePrevious();
     if (index >= 0)
         playIndex(index);
@@ -536,6 +596,11 @@ bool Playback::enqueue(const QString &name, const QString &path,
     track.path = itemPath;
     track.songer = songer;
     track.source = source;
+    if (m_remote) {
+        m_queue.applyOptimisticAppend(track);
+        m_remote->enqueue(name, path, songer, source);
+        return true;
+    }
     m_queue.appendTrack(track);
     return true;
 }
@@ -543,6 +608,10 @@ bool Playback::enqueue(const QString &name, const QString &path,
 void Playback::playNext(const QString &name, const QString &path,
                         const QString &songer, int source)
 {
+    if (m_remote) {
+        m_remote->playNext(name, path, songer, source);
+        return;
+    }
     const QString itemPath = source < 0 ? localFile(path) : path;
     if (itemPath.isEmpty())
         return;
@@ -563,6 +632,10 @@ void Playback::playNext(const QString &name, const QString &path,
 void Playback::playItem(const QString &name, const QString &path,
                         const QString &songer, int source)
 {
+    if (m_remote) {
+        m_remote->playItem(name, path, songer, source);
+        return;
+    }
     const QString itemPath = source < 0 ? localFile(path) : path;
     if (itemPath.isEmpty())
         return;
@@ -581,6 +654,10 @@ void Playback::playItem(const QString &name, const QString &path,
 
 void Playback::playLocalSong(const QString &path, const QString &name)
 {
+    if (m_remote) {
+        m_remote->playLocalSong(path, name);
+        return;
+    }
     if (path.isEmpty())
         return;
     const QString localPath = localFile(path);
@@ -615,6 +692,10 @@ void Playback::playLocalSong(const QString &path, const QString &name)
 
 void Playback::togglePlay()
 {
+    if (m_remote) {
+        m_remote->togglePlay();
+        return;
+    }
     if (m_inplay) {
         setInplay(false);
         m_pauseTimer.stop();
@@ -663,16 +744,28 @@ void Playback::seekBy(qint64 ms)
 
 void Playback::seekBack()
 {
+    if (m_remote) {
+        m_remote->seekBack();
+        return;
+    }
     seekBy(-qint64(qMax(1, Config::instance()->seekStep())) * 1000);
 }
 
 void Playback::seekForward()
 {
+    if (m_remote) {
+        m_remote->seekForward();
+        return;
+    }
     seekBy(qint64(qMax(1, Config::instance()->seekStep())) * 1000);
 }
 
 void Playback::setAbPoint(int which)
 {
+    if (m_remote) {
+        m_remote->setAbPoint(which);
+        return;
+    }
     const int position = int(m_engine.position());
     if (which == 0) {
         m_abA = position;
@@ -686,6 +779,10 @@ void Playback::setAbPoint(int which)
 
 void Playback::clearAb()
 {
+    if (m_remote) {
+        m_remote->clearAb();
+        return;
+    }
     if (m_abA < 0 && m_abB < 0)
         return;
     m_abA = -1;
@@ -695,6 +792,10 @@ void Playback::clearAb()
 
 void Playback::armSleep(int mode, int minutes)
 {
+    if (m_remote) {
+        m_remote->armSleep(mode, minutes);
+        return;
+    }
     m_sleepMode = qBound(0, mode, 2);
     m_sleepRemain = mode == 1 ? qMax(1, minutes) * 60 : 0;
     if (m_sleepMode == 1 && m_sleepRemain > 0)
@@ -706,6 +807,10 @@ void Playback::armSleep(int mode, int minutes)
 
 void Playback::stopSleep()
 {
+    if (m_remote) {
+        m_remote->stopSleep();
+        return;
+    }
     m_sleepMode = 0;
     m_sleepRemain = 0;
     m_sleepTimer.stop();
@@ -714,6 +819,8 @@ void Playback::stopSleep()
 
 QString Playback::sleepLabel() const
 {
+    if (m_remote && !m_remoteSleepLabel.isEmpty())
+        return m_remoteSleepLabel;
     if (m_sleepMode == 0)
         return QStringLiteral("关闭");
     if (m_sleepMode == 2)
@@ -1066,6 +1173,11 @@ void Playback::setCycleIndex(int index)
     if (m_cycle == clamped)
         return;
     m_cycle = clamped;
+    if (m_remote) {
+        emit cycleIndexChanged();
+        m_remote->setCycleIndex(clamped);
+        return;
+    }
     m_cursor.setCycle(clamped);
     Config::instance()->set_cycleIndex(clamped);
     emit cycleIndexChanged();
@@ -1108,6 +1220,10 @@ QString Playback::fmt(qint64 ms) const
 
 void Playback::saveQueue()
 {
+    if (m_remote) {
+        m_remote->saveQueue();
+        return;
+    }
     if (!m_queueLoaded)
         return;
     QJsonArray array;
@@ -1200,14 +1316,157 @@ void Playback::restoreLastSong()
 
 void Playback::clearHistory()
 {
+    if (m_remote) {
+        m_history.applyRemoteClear();
+        m_remote->clearHistory();
+        return;
+    }
     m_saveTimer.stop();
     m_history.clear();
 }
 
 void Playback::flush()
 {
+    if (m_remote)
+        return;
     if (m_saveTimer.isActive()) {
         m_saveTimer.stop();
         m_history.save();
     }
+}
+
+QCborMap Playback::buildSnapshot() const
+{
+    return {
+        {QStringLiteral("inplay"), m_inplay},
+        {QStringLiteral("isLoaded"), isLoaded()},
+        {QStringLiteral("isLoading"), isLoading()},
+        {QStringLiteral("cycleIndex"), m_cycle},
+        {QStringLiteral("volume"), m_volume},
+        {QStringLiteral("outVolume"), outVolume()},
+        {QStringLiteral("volumeStep"), volumeStep()},
+        {QStringLiteral("volumeStepPercent"), m_volumeStepPercent},
+        {QStringLiteral("muted"), m_muted},
+        {QStringLiteral("sleepMode"), m_sleepMode},
+        {QStringLiteral("sleepRemain"), m_sleepRemain},
+        {QStringLiteral("sleepLabel"), sleepLabel()},
+        {QStringLiteral("abA"), m_abA},
+        {QStringLiteral("abB"), m_abB},
+        {QStringLiteral("abArmed"), abArmed()},
+        {QStringLiteral("localLyricsRequestPath"), m_localLyricsRequestPath},
+        {QStringLiteral("musicTitle"), m_title},
+        {QStringLiteral("musicArtist"), m_artist},
+        {QStringLiteral("musicHash"), m_hash},
+        {QStringLiteral("musicSource"), m_source}
+    };
+}
+
+void Playback::applyRemoteState(const QCborMap &state)
+{
+    const bool oldLoaded = m_remoteLoaded;
+    const bool oldLoading = m_remoteLoading;
+    bool inplayDirty = false;
+
+    if (state.contains(QStringLiteral("inplay"))) {
+        const bool nextInplay = state.value(QStringLiteral("inplay")).toBool();
+        if (m_inplay != nextInplay) {
+            m_inplay = nextInplay;
+            inplayDirty = true;
+        }
+    }
+
+    if (state.contains(QStringLiteral("isLoaded")))
+        m_remoteLoaded = state.value(QStringLiteral("isLoaded")).toBool();
+
+    if (state.contains(QStringLiteral("isLoading"))) {
+        m_remoteLoading = state.value(QStringLiteral("isLoading")).toBool();
+    } else if (state.contains(QStringLiteral("inplay")) || state.contains(QStringLiteral("isLoaded"))) {
+        m_remoteLoading = m_inplay && !m_remoteLoaded;
+    }
+
+    if (inplayDirty)
+        emit inplayChanged();
+    if (m_remoteLoaded != oldLoaded || m_remoteLoading != oldLoading)
+        emit isLoadedChanged();
+
+    if (state.contains(QStringLiteral("cycleIndex"))) {
+        const int cycle = qBound(0, int(state.value(QStringLiteral("cycleIndex")).toInteger(m_cycle)), 3);
+        if (m_cycle != cycle) {
+            m_cycle = cycle;
+            emit cycleIndexChanged();
+        }
+    }
+
+    bool volumeDirty = false;
+    bool mutedDirty = false;
+    if (state.contains(QStringLiteral("volume"))) {
+        const qreal vol = qBound(0.0, state.value(QStringLiteral("volume")).toDouble(m_volume), 1.0);
+        if (!qFuzzyCompare(m_volume, vol)) {
+            m_volume = vol;
+            volumeDirty = true;
+        }
+    }
+    if (state.contains(QStringLiteral("muted"))) {
+        const bool muted = state.value(QStringLiteral("muted")).toBool(m_muted);
+        if (m_muted != muted) {
+            m_muted = muted;
+            mutedDirty = true;
+        }
+    }
+    if (mutedDirty)
+        emit mutedChanged();
+    if (volumeDirty || mutedDirty)
+        emit volumeChanged();
+
+    if (state.contains(QStringLiteral("volumeStepPercent"))) {
+        const int step = qBound(1, int(state.value(QStringLiteral("volumeStepPercent")).toInteger(m_volumeStepPercent)), 50);
+        if (m_volumeStepPercent != step) {
+            m_volumeStepPercent = step;
+            emit volumeStepChanged();
+        }
+    } else if (state.contains(QStringLiteral("volumeStep"))) {
+        const qreal raw = state.value(QStringLiteral("volumeStep")).toDouble(volumeStep());
+        const int step = qBound(1, qRound(raw <= 1.0 ? raw * 100.0 : raw), 50);
+        if (m_volumeStepPercent != step) {
+            m_volumeStepPercent = step;
+            emit volumeStepChanged();
+        }
+    }
+
+    const int oldSleepMode = m_sleepMode;
+    const int oldSleepRemain = m_sleepRemain;
+    const QString oldSleepLabel = sleepLabel();
+    const bool hasSleepMode = state.contains(QStringLiteral("sleepMode"));
+    const bool hasSleepRemain = state.contains(QStringLiteral("sleepRemain"));
+    const bool hasSleepLabel = state.contains(QStringLiteral("sleepLabel"));
+    if (hasSleepMode)
+        m_sleepMode = qBound(0, int(state.value(QStringLiteral("sleepMode")).toInteger(m_sleepMode)), 2);
+    if (hasSleepRemain)
+        m_sleepRemain = qMax(0, int(state.value(QStringLiteral("sleepRemain")).toInteger(m_sleepRemain)));
+    if (hasSleepLabel)
+        m_remoteSleepLabel = state.value(QStringLiteral("sleepLabel")).toString();
+    else if (hasSleepMode || hasSleepRemain)
+        m_remoteSleepLabel.clear();
+    if (m_sleepMode != oldSleepMode || m_sleepRemain != oldSleepRemain || sleepLabel() != oldSleepLabel)
+        emit sleepChanged();
+
+    const int oldAbA = m_abA;
+    const int oldAbB = m_abB;
+    if (state.contains(QStringLiteral("abA")))
+        m_abA = int(state.value(QStringLiteral("abA")).toInteger(m_abA));
+    if (state.contains(QStringLiteral("abB")))
+        m_abB = int(state.value(QStringLiteral("abB")).toInteger(m_abB));
+    if (m_abA != oldAbA || m_abB != oldAbB)
+        emit abChanged();
+
+    if (state.contains(QStringLiteral("localLyricsRequestPath")))
+        setLocalLyricsRequestPath(state.value(QStringLiteral("localLyricsRequestPath")).toString());
+    if (state.contains(QStringLiteral("musicTitle")))
+        setMusicTitle(state.value(QStringLiteral("musicTitle")).toString());
+    if (state.contains(QStringLiteral("musicArtist")))
+        setMusicArtist(state.value(QStringLiteral("musicArtist")).toString());
+    if (state.contains(QStringLiteral("musicHash")))
+        setMusicHash(state.value(QStringLiteral("musicHash")).toString());
+    if (state.contains(QStringLiteral("musicSource")))
+        setMusicSource(int(state.value(QStringLiteral("musicSource")).toInteger(m_source)));
 }
