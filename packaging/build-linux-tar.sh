@@ -3,17 +3,17 @@
 # QueMusic - Linux tar 便携包 一键打包（本地用）
 #
 # 与 CI 的 .github/workflows/build-linux-tar.yml 逻辑一致：
-#   1) 用 Qt 6.10.3（aqt，自带 FFmpeg 7.1.3）配置并构建全部目标
+#   1) 用 Qt 6.12.1（aqt，自带 FFmpeg 9.0.2）配置并构建全部目标
 #   2) 把 build/bin 与 build/_deps 抠出来，加上 run.sh 与使用注意事项.txt
 #   3) 把构建机绝对 RPATH 规整成 $ORIGIN，打成 tar.xz
 #
 # 用法:  bash packaging/build-linux-tar.sh
 # 产物:  QueMusic-linux-<架构>.tar.xz
-#        解压后进目录 ./run.sh 即可运行（目标机器需 Qt 6.10+）
+#        解压后进目录 ./run.sh 即可运行（目标机器需 Qt 6.12+）
 # ============================================================
 set -euo pipefail
 
-QT_VERSION="${QT_VERSION:-6.10.3}"
+QT_VERSION="${QT_VERSION:-6.12.1}"
 QT_DIR="${QT_DIR:-${HOME}/Qt}"
 QT_PREFIX="${QT_DIR}/${QT_VERSION}/gcc_64"
 BUILD_DIR="${BUILD_DIR:-build}"
@@ -37,9 +37,9 @@ if [ -n "$MISSING" ]; then
     echo "   Debian: sudo apt install cmake ninja-build patchelf tar file"
     exit 1
 fi
-[ -e "${QT_PREFIX}/lib/libavcodec.so.61" ] || {
-    echo "!! 没在 ${QT_PREFIX} 找到 Qt 自带的 FFmpeg（libavcodec.so.61）"
-    echo "   这个包要求 Qt 6.10+ 且带 FFmpeg 7.1.3；用 aqt 装一个："
+[ -e "${QT_PREFIX}/lib/libavcodec.so.63" ] || {
+    echo "!! 没在 ${QT_PREFIX} 找到 Qt 自带的 FFmpeg（libavcodec.so.63）"
+    echo "   这个包要求 Qt 6.12+ 且带 FFmpeg 9.0.2；用 aqt 装一个："
     echo "     python3 -m aqt install-qt linux desktop ${QT_VERSION} linux_gcc_64 \\"
     echo "       -O ${QT_DIR} -m qtmultimedia qtshadertools qt5compat"
     exit 1
@@ -47,7 +47,7 @@ fi
 
 # ---------- 1. 配置 + 构建 ----------
 echo "==> [1/4] 构建（全部目标）..."
-# -DQUEMUSIC_FFMPEG_USE_QT=ON 让产物绑到 Qt 自带的 FFmpeg（libavcodec.so.61 = 7.1.3），
+# -DQUEMUSIC_FFMPEG_USE_QT=ON 让产物绑到 Qt 自带的 FFmpeg（libavcodec.so.63 = 9.0.2），
 # 与 CI 的 build-linux-tar.yml 以及「使用注意事项.txt」里写的要求一致；
 # 不加这个开关时会退回系统 ffmpeg（要求就变成系统那个版本了）。
 cmake -B "${BUILD_DIR}" \
@@ -67,7 +67,7 @@ cp -a "${BUILD_DIR}/_deps" "${NAME}/_deps"
 rm -f "${NAME}/bin/qt.conf" "${NAME}/bin/Account.ini"
 
 # Qt 自带的 FFmpeg 运行库 + 它们依赖的 Qt FFmpeg stub（libQt6FFmpegStub-*）必须随包带。
-# 用 -DQUEMUSIC_FFMPEG_USE_QT=ON 时主程序直接链 libavcodec.so.61；少了 stub 会在用户机器上报
+# 用 -DQUEMUSIC_FFMPEG_USE_QT=ON 时主程序直接链 libavcodec.so.63；少了 stub 会在用户机器上报
 #   libQt6FFmpegStub-va.so.2: cannot open shared object file
 QT_LIBDIR="${QT_PREFIX}/lib"
 for f in "${QT_LIBDIR}"/libav*.so.* "${QT_LIBDIR}"/libsw*.so.* "${QT_LIBDIR}"/libQt6FFmpegStub-*.so*; do

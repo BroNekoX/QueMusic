@@ -2,7 +2,7 @@ name: Build Linux AppImage (arm64)
 
 # 与 build-linux.yml 一一对应，只把「架构相关」的部分换成 arm64：
 #   runner          ubuntu-24.04-arm
-#   Qt              6.10.3 / linux_gcc_arm64（安装目录 gcc_arm64）
+#   Qt              6.12.1 / linux_gcc_arm64（安装目录 gcc_arm64）
 #   linuxdeploy     linuxdeploy-aarch64.AppImage
 #   产物            QueMusic-aarch64.AppImage
 # AppImage 的架构由「运行构建的机器 CPU」决定，所以这里必须用原生 arm64 runner，
@@ -51,7 +51,7 @@ jobs:
             zlib1g-dev
           # 说明（与 x86 版一致）：
           #   - 不装 qt6-wayland / fcitx5-frontend-qt6：那是「系统 Qt」的插件，与本项目
-          #     aqt 安装的 Qt 6.10.3 ABI 不匹配，相应插件都用同一份 Qt 自行编译
+          #     aqt 安装的 Qt 6.12.1 ABI 不匹配，相应插件都用同一份 Qt 自行编译
           #   - extra-cmake-modules(ECM) / libx11-dev / libwayland-* 是编译 fcitx5-qt 所需：
           #     fcitx5-qt 默认开启 ENABLE_QT6_WAYLAND_WORKAROUND，会 find_package(Qt6 ... WaylandClient)，
           #     而 Qt6WaylandClient 在配置期又要 find_package(Wayland)（由 ECM 提供）
@@ -59,24 +59,24 @@ jobs:
           #     Linux 上 CMake 用 pkg-config 找它们，缺了会在配置阶段直接 FATAL_ERROR
           #   - 以上依赖在 arm64 的 Ubuntu 仓库里都有对应包
 
-      - name: Install Qt 6.10.3 (aqtinstall, arm64)
+      - name: Install Qt 6.12.1 (aqtinstall, arm64)
         run: |
           python3 -m pip install --break-system-packages aqtinstall
           # host 必须是 linux_arm64！aqt 的 host=linux 对应的是 linux_x64 仓库，
           # 拿 linux_gcc_arm64 去那里找包只会报
           #   "The packages ['qt5compat', 'qt_base', ...] were not found while parsing XML"。
           # 官方对应关系：linux_arm64 + desktop → 架构 linux_gcc_arm64，
-          # 包落在 download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6103/，
-          # 解压到 $HOME/Qt/6.10.3/gcc_arm64。
-          python3 -m aqt install-qt linux_arm64 desktop 6.10.3 linux_gcc_arm64 \
+          # 包落在 download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/，
+          # 解压到 $HOME/Qt/6.12.1/gcc_arm64。
+          python3 -m aqt install-qt linux_arm64 desktop 6.12.1 linux_gcc_arm64 \
             -O "$HOME/Qt" \
             -m qtmultimedia qtshadertools qt5compat
-          echo "$HOME/Qt/6.10.3/gcc_arm64/bin" >> "$GITHUB_PATH"
+          echo "$HOME/Qt/6.12.1/gcc_arm64/bin" >> "$GITHUB_PATH"
 
       - name: Sanity check Qt installation（Wayland / OpenGL / FFmpeg）
         run: |
           set -euo pipefail
-          QTDIR="$HOME/Qt/6.10.3/gcc_arm64"
+          QTDIR="$HOME/Qt/6.12.1/gcc_arm64"
           FAIL=0
           has_glob() {
             local hits desc mode
@@ -111,11 +111,11 @@ jobs:
                 FAIL=1
               fi
             done
-          elif [ -e "$QTDIR/lib/libavcodec.so.61" ]; then
-            echo "⚠️  没有 libav* 开发包，但 Qt 自带 libavcodec.so.61；"
+          elif [ -e "$QTDIR/lib/libavcodec.so.63" ]; then
+            echo "⚠️  没有 libav* 开发包，但 Qt 自带 libavcodec.so.63；"
             echo "    这种情况需要配置时加 -DQUEMUSIC_FFMPEG_USE_QT=ON 才会用它。"
           else
-            echo "❌ 既没有 libav*-dev（pkg-config），Qt 也没带 libavcodec.so.61"
+            echo "❌ 既没有 libav*-dev（pkg-config），Qt 也没带 libavcodec.so.63"
             FAIL=1
           fi
 
@@ -129,21 +129,21 @@ jobs:
 
       - name: Configure (CMake)
         run: |
-          # 同 x86：解码层也用 Qt 自带的 FFmpeg（7.1.3），否则会连带把系统 ffmpeg 6.1
+          # 同 x86：解码层也用 Qt 自带的 FFmpeg（9.0.2），否则会连带把系统 ffmpeg 6.1
           # 的整套编解码栈（x265/aom/vpx/rav1e/codec2… 以及它拖来的系统 ICU）打进 AppImage，
           # 体积直接翻倍。
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/gcc_arm64" \
+            -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.1/gcc_arm64" \
             -DQUEMUSIC_FFMPEG_USE_QT=ON
 
       - name: Build
         run: |
           cmake --build build -j"$(nproc)"
 
-      # 用与 aqt 完全相同的一份 Qt 6.10.3 从源码编译 fcitx5 的 Qt6 输入法插件。
+      # 用与 aqt 完全相同的一份 Qt 6.12.1 从源码编译 fcitx5 的 Qt6 输入法插件。
       # Qt 的平台输入法插件只对 major 版本硬校验，用系统包（针对发行版自带 Qt 编译）
-      # 装进 6.10.3 运行时存在 ABI 风险 → 这里自己编一份，版本严格匹配。
+      # 装进 6.12.1 运行时存在 ABI 风险 → 这里自己编一份，版本严格匹配。
       # BUILD_ONLY_PLUGIN=ON：只编输入法插件，并把 fcitx5-qt 的公共代码（含 DBusAddons）
       # 静态链接进插件，产物自包含。
       - name: Build fcitx5 Qt6 input method plugin
@@ -151,7 +151,7 @@ jobs:
           git clone --depth 1 https://github.com/fcitx/fcitx5-qt.git fcitx5-qt
           cmake -S fcitx5-qt -B fcitx5-qt/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/gcc_arm64" \
+            -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.1/gcc_arm64" \
             -DENABLE_QT4=OFF \
             -DENABLE_QT5=OFF \
             -DENABLE_QT6=ON \
@@ -180,7 +180,7 @@ jobs:
               "AppDir/usr/share/icons/hicolor/${_s}x${_s}/apps/quemusic.png"
           done
 
-          QT_PLUGIN_DIR="$HOME/Qt/6.10.3/gcc_arm64/plugins"
+          QT_PLUGIN_DIR="$HOME/Qt/6.12.1/gcc_arm64/plugins"
 
           # linuxdeploy-plugin-qt 是按「AppDir 内已有库 + 其依赖命中的 Qt 模块」来决定部署内容的，
           # 平台类插件（platforms / xcbglintegrations / egldeviceintegrations）不保证会被带上，
@@ -263,7 +263,7 @@ jobs:
             exit 1; }
 
           # ---- 6) libQt6WaylandClient：被 libqwayland.so 运行时 dlopen，只靠 ldd 扫主程序抓不到 ----
-          WAYLAND_LIB="$HOME/Qt/6.10.3/gcc_arm64/lib/libQt6WaylandClient.so.6"
+          WAYLAND_LIB="$HOME/Qt/6.12.1/gcc_arm64/lib/libQt6WaylandClient.so.6"
           if [ -f "$WAYLAND_LIB" ]; then
             cp -aL "$WAYLAND_LIB" AppDir/usr/lib/
             echo "✅ libQt6WaylandClient 已拷入 AppDir"
@@ -271,7 +271,7 @@ jobs:
             echo "!! 找不到 $WAYLAND_LIB"; exit 1
           fi
           # Qt6 里已没有独立的 libQt6WaylandEglClientHwIntegration（Qt5 才有），存在就顺带带上
-          for f in "$HOME/Qt/6.10.3/gcc_arm64/lib"/libQt6Wayland*.so.6; do
+          for f in "$HOME/Qt/6.12.1/gcc_arm64/lib"/libQt6Wayland*.so.6; do
             [ -f "$f" ] || continue
             cp -aL "$f" AppDir/usr/lib/
           done
@@ -316,8 +316,8 @@ jobs:
       # ========== 打包 AppImage ==========
       - name: Package AppImage
         run: |
-          export LD_LIBRARY_PATH="$HOME/Qt/6.10.3/gcc_arm64/lib:$LD_LIBRARY_PATH"
-          export QMAKE="$HOME/Qt/6.10.3/gcc_arm64/bin/qmake"
+          export LD_LIBRARY_PATH="$HOME/Qt/6.12.1/gcc_arm64/lib:$LD_LIBRARY_PATH"
+          export QMAKE="$HOME/Qt/6.12.1/gcc_arm64/bin/qmake"
           export QT_QMAKE_EXECUTABLE="$QMAKE"
           export QML_SOURCES_PATHS="$(pwd)"
           export EXTRA_QT_MODULES="multimedia;sql;shadertools"
@@ -335,7 +335,7 @@ jobs:
           find AppDir/usr/lib -maxdepth 1 -name 'libQt6*.so*' ! -name 'libQt6Wayland*' -delete 2>/dev/null || true
 
           # 在 Qt 插件目录中删除不需要的 SQL 驱动，只保留 sqlite
-          QT_PLUGIN_DIR="$HOME/Qt/6.10.3/gcc_arm64/plugins/sqldrivers"
+          QT_PLUGIN_DIR="$HOME/Qt/6.12.1/gcc_arm64/plugins/sqldrivers"
           if [ -d "$QT_PLUGIN_DIR" ]; then
             cd "$QT_PLUGIN_DIR"
             for f in libqsql*.so; do
@@ -353,14 +353,14 @@ jobs:
           # linuxdeploy-plugin-qt 直接
           #   ERROR: Could not find dependency: libgstpbutils-1.0.so.0（exit 1）
           # 把打包搞挂。ffmpeg 媒体后端保留（它依赖 Qt 自带的 libav*，能正常解析）。
-          MULTI_DIR="$HOME/Qt/6.10.3/gcc_arm64/plugins/multimedia"
+          MULTI_DIR="$HOME/Qt/6.12.1/gcc_arm64/plugins/multimedia"
           rm -f "$MULTI_DIR/libgstreamermediaplugin.so"
           echo "multimedia 插件: $(ls -1 "$MULTI_DIR" 2>/dev/null | tr '\n' ' ')"
 
           # Quick Controls 只留 Basic（连带 QML 资源一起删，和 x86 流程同一策略）：
           # 本项目 QML 全是显式 import QtQuick.Controls.Basic，但 linuxdeploy-plugin-qt
           # 会把 QtQuick/Controls 整个模块（含 5 套风格）搬进 AppImage，约 15~20MB 解压。
-          ARM_QT="$HOME/Qt/6.10.3/gcc_arm64"
+          ARM_QT="$HOME/Qt/6.12.1/gcc_arm64"
           QC="$ARM_QT/qml/QtQuick/Controls"
           if [ -d "$QC" ]; then
             # designer 是 QML Designer 的元数据，运行期用不到。

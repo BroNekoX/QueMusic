@@ -16,23 +16,34 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Qt 6.10.3 (aqtinstall)
+      - name: Install Qt 6.12.1 (aqtinstall)
         shell: pwsh
         run: |
           pip install aqtinstall
-          aqt install-qt windows desktop 6.10.3 win64_mingw -O "D:/Qt" -m qtmultimedia qtshadertools qt5compat
+          aqt install-qt windows desktop 6.12.1 win64_mingw -O "D:/Qt" -m qtmultimedia qtshadertools qt5compat
           aqt install-tool windows desktop tools_mingw1310 -O "D:/Qt"
           aqt install-tool windows desktop tools_ninja -O "D:/Qt"
-          echo "D:/Qt/6.10.3/mingw_64/bin" | Out-File -Append $env:GITHUB_PATH
+          echo "D:/Qt/6.12.1/mingw_64/bin" | Out-File -Append $env:GITHUB_PATH
           echo "D:/Qt/Tools/mingw1310_64/bin" | Out-File -Append $env:GITHUB_PATH
           echo "D:/Qt/Tools/Ninja" | Out-File -Append $env:GITHUB_PATH
+
+      - name: Sync FFmpeg import libs (if needed)
+        shell: pwsh
+        run: |
+          # 若仓库 ffmpeg/lib 尚未同步到 avcodec-63（如跨平台先升级 Qt 6.12.1），
+          # 直接用刚装好的 Qt 6.12.1 DLL 与 MinGW 工具链现场重建导入库。
+          $raw = [IO.File]::ReadAllText((Resolve-Path 'ffmpeg\lib\libavcodec.dll.a'), [Text.Encoding]::Latin1)
+          if ($raw -notmatch 'avcodec-63\.dll') {
+            Write-Host "重建 Windows FFmpeg 9.0.2 导入库..."
+            .\cmake\fetch_ffmpeg.ps1 -QtBin "D:/Qt/6.12.1/mingw_64/bin" -Toolchain "D:/Qt/Tools/mingw1310_64/bin"
+          }
 
       - name: Configure (CMake)
         shell: pwsh
         run: |
           cmake -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_PREFIX_PATH="D:/Qt/6.10.3/mingw_64"
+            -DCMAKE_PREFIX_PATH="D:/Qt/6.12.1/mingw_64"
 
       - name: Build
         shell: pwsh

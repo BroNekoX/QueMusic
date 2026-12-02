@@ -4,13 +4,13 @@ QueMusic Linux 便携包 —— 使用注意事项
 一、运行环境要求
 --------------------------------------------------------------------
 1. Linux x86_64（glibc 2.38 及以上，也就是 Ubuntu 24.04+/Fedora 39+/Arch 这类）
-2. Qt 6.10 或更高版本（发行版包装的 Qt 就行）。注意发行版经常把 Qt 多媒体的
+2. Qt 6.12 或更高版本（发行版包装的 Qt 就行）。注意发行版经常把 Qt 多媒体的
    ffmpeg 后端插件拆成单独包，缺了它播放会失败（Arch/Manjaro 装
    qt6-multimedia-ffmpeg；也可用 pacman -F <库名> 查是哪个包提供）。
    用官方在线安装器（aqt / Qt Maintenance Tool）装的 Qt 是完整的，不用管这条。
-   本包已自带 FFmpeg 7.1.3 运行库（libavcodec.so.61 等）**以及它们依赖的
+   本包已自带 FFmpeg 9.0.2 运行库（libavcodec.so.63 等）**以及它们依赖的
    Qt FFmpeg stub（libQt6FFmpegStub-*）**，所以宿主机不需要另装 ffmpeg，
-   也不再要求系统 Qt 提供这些 stub；如果你系统或你的 Qt 里本来就有 ffmpeg 7.x，
+   也不再要求系统 Qt 提供这些 stub；如果你系统或你的 Qt 里本来就有 ffmpeg 9.x，
    会优先用你那份。
 除 Qt 之外没有其它依赖：其它库（FFmpeg、QWindowKit、TagLib、本程序自己的模块）都在包内。
 
@@ -28,7 +28,7 @@ QueMusic Linux 便携包 —— 使用注意事项
 run.sh 就两件事：切到包目录、启动 bin/QueMusic。
 包内所有库（bin/ 与 _deps/）都写好了 $ORIGIN 相对路径，程序自己就能找到，
 其中 FFmpeg 也是包内自带的（就在 bin/ 里），所以宿主机不需要装任何 ffmpeg。
-如果你系统里（或你的 Qt 里）本来就有 ffmpeg 7.x，会优先用你那份；
+如果你系统里（或你的 Qt 里）本来就有 ffmpeg 9.x，会优先用你那份；
 没有的话自动用包内自带的，两种情况都能跑，不用你设任何环境变量，
 也不要求解压到固定位置（放哪都行）。
 run.sh 唯一多做的一点，是帮你找到 Qt 的库目录（发行版 Qt 在系统里，它不用管）。
@@ -41,7 +41,7 @@ run.sh 唯一多做的一点，是帮你找到 Qt 的库目录（发行版 Qt �
     QT_QPA_PLATFORM=xcb ./run.sh       强制走 X11（XWayland）
     QT_QPA_PLATFORM=wayland ./run.sh   强制走 Wayland
     QT_DEBUG_PLUGINS=1 ./run.sh        打印 Qt 插件加载过程
-    QT_LIBDIR=/你的/Qt/6.10.x/gcc_64/lib ./run.sh   手动指定 Qt 库目录
+    QT_LIBDIR=/你的/Qt/6.12.x/gcc_64/lib ./run.sh   手动指定 Qt 库目录
 
 三、目录说明
 --------------------------------------------------------------------
@@ -53,16 +53,16 @@ run.sh 唯一多做的一点，是帮你找到 Qt 的库目录（发行版 Qt �
 四、常见问题
 --------------------------------------------------------------------
 1) error while loading shared libraries: libQt6Core.so.6
-   → 没装 Qt 6.10+，或者 Qt 装在非标准目录且 run.sh 没认出来。
+   → 没装 Qt 6.12+，或者 Qt 装在非标准目录且 run.sh 没认出来。
      确认 `qmake6 -query QT_INSTALL_LIBS` 能输出路径；
-     或手动指定：QT_LIBDIR=/你的/Qt/6.10.x/gcc_64/lib ./run.sh
+     或手动指定：QT_LIBDIR=/你的/Qt/6.12.x/gcc_64/lib ./run.sh
 
-2) error while loading shared libraries: libavcodec.so.61
+2) error while loading shared libraries: libavcodec.so.63
    → 正常情况不该出现：这份 FFmpeg 运行库已经随包带在 bin/ 里了。
      真遇到就说明包不完整（bin/ 下少了 libav* 文件），重新下载一份完整包即可。
 
 3) 提示 module "QtQuick" is not installed / QML 起不来
-   → 多办是 Qt 版本太低；本包要求 Qt 6.10+。
+   → 多半是 Qt 版本太低；本包要求 Qt 6.12+。
 
 4) Wayland 下窗口异常、输入法不上屏
    → 先试 QT_QPA_PLATFORM=xcb ./run.sh（走 XWayland）；

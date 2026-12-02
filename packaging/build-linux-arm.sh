@@ -18,7 +18,7 @@
 # ============================================================
 set -e
 
-QT_VERSION="6.10.3"
+QT_VERSION="6.12.1"
 QT_ARCH="linux_gcc_arm64"
 QT_KIT="gcc_arm64"
 QT_DIR="${HOME}/Qt"
@@ -60,7 +60,7 @@ if ! pkg-config --exists libavcodec; then
     exit 1
 fi
 
-# ---------- 1. 安装 Qt 6.10.3 (不存在时才装) ----------
+# ---------- 1. 安装 Qt 6.12.1 (不存在时才装) ----------
 if [ ! -d "${QT_DIR}/${QT_VERSION}/${QT_KIT}" ]; then
     echo "==> [1/5] 未找到 Qt ${QT_VERSION} (${QT_KIT})，正在通过 aqtinstall 安装..."
     # 22.04 的 pip 不支持 --break-system-packages，24.04 的又必须带 → 两种都试
@@ -153,7 +153,7 @@ fi
 
 # fcitx5 的 Qt6 输入法插件
 # 系统包里的插件（Ubuntu: fcitx5-frontend-qt6 / Arch: fcitx5-qt6）是针对「系统 Qt」编译的，
-# 与本项目 aqt 的 Qt 6.10.3 存在 ABI 风险。想严格匹配就先自行编译（与 CI 做法一致）：
+# 与本项目 aqt 的 Qt 6.12.1 存在 ABI 风险。想严格匹配就先自行编译（与 CI 做法一致）：
 #   git clone --depth 1 https://github.com/fcitx/fcitx5-qt.git
 #   cmake -S fcitx5-qt -B fcitx5-qt/build -DCMAKE_BUILD_TYPE=Release \
 #         -DCMAKE_PREFIX_PATH="${QT_DIR}/${QT_VERSION}/${QT_KIT}" \

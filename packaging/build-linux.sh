@@ -6,13 +6,13 @@
 # 产物: QueMusic-<version>-x86_64.AppImage
 #
 # 说明:
-#   - 使用 aqtinstall 安装与 Windows 一致的 Qt 6.10.3,
+#   - 使用 aqtinstall 安装与 Windows 一致的 Qt 6.12.1,
 #     避免与系统 Qt 版本不一致产生兼容性风险
 #   - 通过 linuxdeploy + qt 插件打包自包含 AppImage
 # ============================================================
 set -e
 
-QT_VERSION="6.10.3"
+QT_VERSION="6.12.1"
 QT_ARCH="linux_gcc_64"
 QT_DIR="${HOME}/Qt"
 BUILD_DIR="build-linux"
@@ -43,7 +43,7 @@ if ! pkg-config --exists libavcodec; then
     exit 1
 fi
 
-# ---------- 1. 安装 Qt 6.10.3 (不存在时才装) ----------
+# ---------- 1. 安装 Qt 6.12.1 (不存在时才装) ----------
 if [ ! -d "${QT_DIR}/${QT_VERSION}/gcc_64" ]; then
     echo "==> [1/5] 未找到 Qt ${QT_VERSION}，正在通过 aqtinstall 安装..."
     pip install --user aqtinstall 2>/dev/null || pip install aqtinstall
@@ -133,7 +133,7 @@ fi
 
 # fcitx5 的 Qt6 输入法插件
 # 系统包里的插件（Ubuntu: fcitx5-frontend-qt6 / Arch: fcitx5-qt6）是针对「系统 Qt」编译的，
-# 与本项目 aqt 的 Qt 6.10.3 存在 ABI 风险。想严格匹配就先自行编译（与 CI 做法一致）：
+# 与本项目 aqt 的 Qt 6.12.1 存在 ABI 风险。想严格匹配就先自行编译（与 CI 做法一致）：
 #   git clone --depth 1 https://github.com/fcitx/fcitx5-qt.git
 #   cmake -S fcitx5-qt -B fcitx5-qt/build -DCMAKE_BUILD_TYPE=Release \
 #         -DCMAKE_PREFIX_PATH="${QT_DIR}/${QT_VERSION}/gcc_64" \
