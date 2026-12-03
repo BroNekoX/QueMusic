@@ -37,6 +37,9 @@ public:
     // 收到 AppHello 握手后向指定 UI 客户端推送配置/下载/音源/歌词/WebDAV/媒体控制快照
     void sendSnapshots(QLocalSocket *client);
 
+signals:
+    void styleOptionChanged(const QString &key);
+
 private:
     void wireApiSignals();
     void wireDownloadSignals();

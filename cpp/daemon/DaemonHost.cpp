@@ -12,6 +12,7 @@
 #include "PlaybackRpcHandler.h"
 #include "SystemTrayManager.h"
 #include "audio/AudioEngine.h"
+#include "desktopwidgets/DesktopWidgetsController.h"
 #include "ipc/IpcProtocol.h"
 #include "ipc/IpcServer.h"
 #include "platform/media/MediaSession.h"
@@ -22,6 +23,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QLocalSocket>
@@ -77,6 +79,8 @@ DaemonHost::~DaemonHost()
         m_mediaSession->shutdown();
     if (m_tray)
         m_tray->hide();
+    if (m_desktopWidgets)
+        m_desktopWidgets->shutdownAll();
     m_spectrumShm.destroy();
     if (m_server)
         m_server->stop();
@@ -116,6 +120,13 @@ bool DaemonHost::start()
     m_playbackRpc = new PlaybackRpcHandler(m_playback, m_engine, m_server, &m_spectrumShm, this);
     m_apiRpc = new ApiRpcHandler(m_api, m_downloads, m_account, m_webdav, m_config,
                                  m_server, m_mediaSession, this);
+
+    m_desktopWidgets = new DesktopWidgetsController(this);
+    connect(m_apiRpc, &ApiRpcHandler::styleOptionChanged,
+            m_desktopWidgets, [this](const QString &) {
+                if (m_desktopWidgets)
+                    m_desktopWidgets->reloadStyle();
+            });
 
     connect(m_server, &IpcServer::clientConnected, this, &DaemonHost::onClientConnected);
     connect(m_server, &IpcServer::clientDisconnected, this, &DaemonHost::onClientDisconnected);
@@ -244,11 +255,14 @@ void DaemonHost::quitAll()
         m_mediaSession->shutdown();
     if (m_tray)
         m_tray->hide();
+    if (m_desktopWidgets)
+        m_desktopWidgets->shutdownAll();
 
     m_spectrumShm.destroy();
     if (m_server)
         m_server->stop();
 
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCoreApplication::exit(0);
 #if defined(Q_OS_MACOS)
     MacAppLifecycle::wakeEventLoop();

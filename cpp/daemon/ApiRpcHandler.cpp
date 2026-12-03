@@ -328,6 +328,8 @@ void ApiRpcHandler::handleConfigRequest(QLocalSocket *client, qint64 id,
             if (params.value(QStringLiteral("remove")).toBool(false)) {
                 AppSettings::remove(group, key);
                 AppSettings::sync();
+                if (group == QLatin1String("Style"))
+                    emit styleOptionChanged(key);
                 respondOk(client, id);
                 return;
             }
@@ -343,11 +345,14 @@ void ApiRpcHandler::handleConfigRequest(QLocalSocket *client, qint64 id,
                 }
                 AppSettings::setValue(group, key, QVariant::fromValue(colors));
                 AppSettings::sync();
+                emit styleOptionChanged(key);
                 respondOk(client, id);
                 return;
             }
             AppSettings::setValue(group, key, params.value(QStringLiteral("value")).toVariant());
             AppSettings::sync();
+            if (group == QLatin1String("Style"))
+                emit styleOptionChanged(key);
             respondOk(client, id);
             return;
         }

@@ -18,6 +18,7 @@ class AccountManager;
 class ApiRpcHandler;
 class AudioEngine;
 class Config;
+class DesktopWidgetsController;
 class DownloadManager;
 class IpcServer;
 class MediaSession;
@@ -70,6 +71,7 @@ private:
     SystemTrayManager *m_tray = nullptr;
     PlaybackRpcHandler *m_playbackRpc = nullptr;
     ApiRpcHandler *m_apiRpc = nullptr;
+    DesktopWidgetsController *m_desktopWidgets = nullptr;
 
     QTimer m_heartbeatTimer;
     QSet<QLocalSocket *> m_uiClients;

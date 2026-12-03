@@ -35,9 +35,11 @@
 #include "cpp/AccountManager.h"
 #include "cpp/LogManager.h"
 #include "widgets/App.h"
+#include "widgets/AppFont.h"
 #include "widgets/Config.h"
 #include "widgets/Style.h"
 #include "widgets/AppSettings.h"
+#include "desktopwidgets/DesktopWidgetsController.h"
 #include "cpp/platform/WindowsAppIdentity.h"
 #include "cpp/playback/Playback.h"
 #include "cpp/daemon/DaemonHost.h"
@@ -280,6 +282,19 @@ static int runSingleProcess(int argc, char *argv[])
     MusicApiService::setSharedAccountManager(accountManager);   // 在线音乐 API 单例
     MusicApiService::create(nullptr, nullptr);
     Playback::create(nullptr, nullptr);
+
+    auto *desktopWidgets = new DesktopWidgetsController(&application);
+    auto *style = Style::instance();
+    const auto reloadDesktopStyle = [desktopWidgets] { desktopWidgets->reloadStyle(); };
+    QObject::connect(style, &Style::themeChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::colorChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::colorListChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::colorStyleChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::fontFamilyChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::textWidthChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::globalFontChanged, desktopWidgets, reloadDesktopStyle);
+    QObject::connect(style, &Style::fontStyleChanged, desktopWidgets, reloadDesktopStyle);
+
     // 注入 QML 上下文属性（各单例定义见 cpp/AppModels.h）
     engine.rootContext()->setContextProperty(QStringLiteral("configDir"), configPath);
 
@@ -301,6 +316,8 @@ static int runDaemon(int argc, char *argv[])
     setProcessMode(ProcessMode::Daemon);
     WindowsAppIdentity::applyProcessIdentity();
 
+    QApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
     setupApplicationMetadata(application);
@@ -312,6 +329,8 @@ static int runDaemon(int argc, char *argv[])
     // Daemon 不构造 Style 单例；在任何 QSettings/AppSettings 读盘之前注册 QList<QColor>，
     // 防止 QVariant::load 报 unknown user type 并在 sync() 时将 Style/colorList 写坏为 @Invalid()
     qRegisterMetaType<QList<QColor>>("QList<QColor>");
+    AppFont::apply(AppSettings::get<int>(QStringLiteral("Style"), "globalFont", 1),
+                   AppSettings::get<QString>(QStringLiteral("Style"), "fontStyle", QString()));
 
 #if defined(Q_OS_MACOS)
     // Daemon 进程绝不显示 Dock 图标与运行圆点，仅以菜单栏托盘常驻

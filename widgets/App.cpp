@@ -3,6 +3,7 @@
 #include "AppSettings.h"
 #include "Config.h"
 #include "daemon/ProcessMode.h"
+#include "desktopwidgets/DesktopWidgetsController.h"
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
 #include "platform/media/MediaSession.h"
@@ -518,6 +519,8 @@ void App::finalizeQuit()
         m_media->shutdown();
     if (m_tray)
         m_tray->hide();
+    if (auto *desktopWidgets = DesktopWidgetsController::instance())
+        desktopWidgets->shutdownAll();
 
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCoreApplication::quit();
