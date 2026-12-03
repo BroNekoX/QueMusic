@@ -114,8 +114,20 @@ Rectangle {
         padding: 0
         property bool displayAll: hovered || pressed
 
+        // 拖动/点击只在松手时 seek 一次，避免每一步都触发真实 seek 造成卡顿；
+        // pressed 为 false 的 moved 来自键盘步进，保持即时生效。
+        // 用属性捕获最终位置：松手瞬间 value 绑定(pressed ? null : position)会立刻复位
+        property real pendingSeekMs: -1
         onMoved: {
-            Playback.player.position = value
+            pendingSeekMs = value
+            if (!pressed)
+                Playback.player.position = value
+        }
+        onPressedChanged: {
+            if (pressed || pendingSeekMs < 0)
+                return
+            Playback.player.position = pendingSeekMs
+            pendingSeekMs = -1
         }
 
         // 背景轨道

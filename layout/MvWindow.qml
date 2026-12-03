@@ -276,10 +276,22 @@ Window {
             padding: 0
             from: 0
             to: player.duration > 0 ? player.duration : 1
-            value: player.position
+            value: pressed ? null : player.position
             live: true
             enabled: root.hasUrl && player.duration > 0
-            onMoved: player.setPosition(value)
+            // 与主界面进度条一致：拖动/点击松手才 seek 一次，键盘步进即时生效
+            property real pendingSeekMs: -1
+            onMoved: {
+                pendingSeekMs = value
+                if (!pressed)
+                    player.setPosition(value)
+            }
+            onPressedChanged: {
+                if (pressed || pendingSeekMs < 0)
+                    return
+                player.setPosition(pendingSeekMs)
+                pendingSeekMs = -1
+            }
             background: Rectangle {
                 x: 0
                 y: (progress.height - 4) / 2

@@ -118,6 +118,8 @@ public:
 
     qint64 position() const;
     void setPosition(qint64 ms);
+    // seek 已请求但尚未在解码/输出侧落地（期间 position 冻结在目标值）
+    bool seekPending() const;
 
     qint64 duration() const { return m_durationMs; }
     bool playing() const { return m_playbackState == PlayingState; }

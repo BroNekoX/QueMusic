@@ -314,6 +314,13 @@ qint64 AudioEngine::position() const
     return m_positionMs.load(std::memory_order_relaxed);
 }
 
+bool AudioEngine::seekPending() const
+{
+    if (m_remote)
+        return false;
+    return m_local && m_local->pendingSeekMs.load(std::memory_order_acquire) >= 0;
+}
+
 QAudioDevice AudioEngine::resolveDevice() const
 {
     if (!m_local)

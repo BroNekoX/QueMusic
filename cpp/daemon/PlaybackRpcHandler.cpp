@@ -848,6 +848,10 @@ void PlaybackRpcHandler::broadcastPositionTick()
 {
     if (m_shutdown || !m_server || !m_engine)
         return;
+    // seek 待生效期间 position 冻结在目标值，此时广播只会把 UI 锚点反复拉回目标造成抖动；
+    // 跳过且不更新基线，seek 落地后由 onEnginePositionChanged 的跳变检测立即补发真实位置
+    if (m_engine->seekPending())
+        return;
     m_lastTickPosMs = m_engine->position();
     m_lastTickClock.restart();
     if (m_server->clientCount() == 0)
