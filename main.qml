@@ -695,7 +695,8 @@ Window {
         id: getWave
         engine: Playback.player
         renderWindow: window
-        enabled: Style.waveDisplay && musicControlMax.visible
+        // 仅内置歌词界面消费频谱数据，使用 jizura 等第三方歌词插件时停掉 FFT 与 SHM 订阅
+        enabled: Style.waveDisplay && musicControlMax.visible && Plugins.lyricsId.startsWith("builtin.")
         bands: 128
     }
 

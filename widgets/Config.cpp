@@ -5,6 +5,7 @@
 #include "ipc/IpcProtocol.h"
 
 #include <QCborValue>
+#include <QFileInfo>
 #include <QQmlEngine>
 #include <QScopedValueRollback>
 #include <QVariantList>
@@ -49,7 +50,14 @@ Config *Config::create(QQmlEngine *, QJSEngine *)
 
 Config::RenderOptions Config::readRenderOptions(const QString &configDir)
 {
-    const SettingsFile file(configDir + QStringLiteral("/BroNekoX/QueMusic.ini"));
+    QString iniPath = configDir + QStringLiteral("/BroNekoX/QueMusic.ini");
+#if defined(Q_OS_MACOS)
+    // macOS 上 QSettings::IniFormat 优先用 organizationDomain（com.bronekox.quemusic）建目录
+    const QString macPath = configDir + QStringLiteral("/com.bronekox.quemusic/QueMusic.ini");
+    if (QFileInfo::exists(macPath))
+        iniPath = macPath;
+#endif
+    const SettingsFile file(iniPath);
     RenderOptions options;
     options.gpuRenderMode = file.value(QStringLiteral("Options"), QStringLiteral("gpuRenderMode"), 0).toInt();
     options.timerAnimator = file.value(QStringLiteral("Options"), QStringLiteral("timerAnimator"), false).toBool();

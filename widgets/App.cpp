@@ -301,14 +301,10 @@ void App::exitUiToTray()
 
 void App::requestClose()
 {
-    bool closeToTray = false;
-#if defined(Q_OS_MACOS)
-    // macOS：红色关闭按钮收起主窗口到菜单栏托盘（单进程切为 Accessory；多进程直接退出
-    // UI 释放 QML/GPU 内存，音乐由 Daemon 托盘常驻继续播放）。托盘不可用时直接退出。
-    closeToTray = trayAvailable();
-#else
-    closeToTray = Config::instance()->closeToManage() && trayAvailable();
-#endif
+    // 全平台统一遵循「最小化到托盘」开关（Config.closeToManage）：
+    // 关闭开关时点窗口关闭直接退出整个应用；开启且托盘可用时收起驻留后台
+    // （多进程退出 UI 释放 QML/GPU 内存并撤掉 macOS Dock 图标与圆点；单进程切 Accessory）。
+    const bool closeToTray = Config::instance()->closeToManage() && trayAvailable();
 
     if (!closeToTray) {
         quit();
