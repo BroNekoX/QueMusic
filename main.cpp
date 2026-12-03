@@ -101,6 +101,25 @@ static void setupApplicationMetadata(QApplication &application)
     // QIcon 只识别 ":/xxx" 资源路径（"qrc:/xxx" 会加载失败）
 #if defined(Q_OS_WIN)
     application.setWindowIcon(QIcon(QStringLiteral(":/QueMusic/resources/icon.ico")));
+#elif defined(Q_OS_MACOS)
+    // Dock 图标双轨策略（画布生成与规范依据见 packaging/make-icons.py）：
+    // - bundle 内运行且 macOS 26+：不设置 windowIcon。Qt 的 Cocoa 插件会把
+    //   windowIcon 覆盖到 NSApp 上，把 bundle 里 icon.icns（modern 全出血样式）
+    //   顶掉，全出血图又被系统放大一圈——这正是"图标大一圈 + 启动先闪通用
+    //   图标"的根因。交给系统渲染 bundle 图标即可。
+    // - macOS 15 及更早：系统不会自动裁圆角，设置 legacy 留白圆角画布兜底；
+    //   26+ 的未打包开发运行则用 modern 画布，系统会裁成标准 squircle。
+    const bool bundled = QCoreApplication::applicationDirPath()
+                             .endsWith(QLatin1String("/Contents/MacOS"));
+    const bool macOS26Plus = QSysInfo::productVersion()
+                                 .section(u'.', 0, 0)
+                                 .toInt() >= 26;
+    if (!bundled || !macOS26Plus) {
+        const QString iconPath = macOS26Plus
+            ? QStringLiteral(":/QueMusic/resources/app/icon-macos-canvas-modern.png")
+            : QStringLiteral(":/QueMusic/resources/app/icon-macos-canvas-legacy.png");
+        application.setWindowIcon(QIcon(iconPath));
+    }
 #else
     application.setWindowIcon(QIcon(QStringLiteral(":/QueMusic/resources/icon.png")));
 #endif

@@ -86,8 +86,8 @@ mkdir -p "${APP_DIR}/usr/share/applications"
 mkdir -p "${APP_DIR}/usr/share/icons/hicolor/256x256/apps"
 # 输入法插件目录（缺 fcitx5 的 Qt6 插件则无法输入中文）
 mkdir -p "${APP_DIR}/usr/plugins/platforminputcontexts"
-# 应用图标 (Linux 需要 png, 这里用 resources/icon.png，由 icon.ico 转换，与 Windows 图标一致)
-cp resources/icon.png \
+# 应用图标 (Linux 需要 png，这里用与目录匹配的 256 档，由 make-icons.py linux 从设计稿生成)
+cp resources/icons/256.png \
     "${APP_DIR}/usr/share/icons/hicolor/256x256/apps/quemusic.png"
 cp packaging/QueMusic.desktop "${APP_DIR}/usr/share/applications/"
 

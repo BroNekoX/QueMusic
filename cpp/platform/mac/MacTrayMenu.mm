@@ -59,4 +59,26 @@ bool showTrayContextMenu(QSystemTrayIcon *trayIcon, QMenu *menu)
     }
 }
 
+// 应用只有一个 NSStatusItem，直接在进程窗口列表里找状态栏按钮。
+// （showTrayContextMenu 里经由当前鼠标事件定位的方式只在交互瞬间可用，
+// 覆盖不了启动后的首次模板标记。）
+bool applyTemplateImage(QSystemTrayIcon *trayIcon)
+{
+    if (!trayIcon || !trayIcon->isVisible()
+        || QGuiApplication::platformName() != QStringLiteral("cocoa"))
+        return false;
+    @autoreleasepool {
+        NSStatusBarButton *button = nil;
+        for (NSWindow *window in NSApp.windows) {
+            if ((button = queStatusBarButton(window.contentView)))
+                break;
+        }
+        if (!button || !button.image)
+            return false;
+        // template 是 C++ 关键字，点语法编不过，走显式消息发送
+        [button.image setTemplate:YES];
+        return true;
+    }
+}
+
 } // namespace MacTrayMenu

@@ -108,13 +108,23 @@ elseif(APPLE)
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.bronekox.quemusic"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/Info.plist.in"
     )
-    # CI 中由 workflow 生成 icon.icns；本地不存在也不影响配置
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app/icon.icns")
+    # icon.icns 已入库（modern 全出血样式，macOS 26+ 系统自动裁 squircle；
+    # 生成方式见 packaging/make-icons.py）。注意：CMake 的 Ninja/Makefile
+    # 生成器不拷贝 RESOURCE 目标属性，要用源文件级 MACOSX_PACKAGE_LOCATION。
+    set(QUEMUSIC_BUNDLE_ICNS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app/icon.icns")
+    if(EXISTS "${QUEMUSIC_BUNDLE_ICNS}")
         set_target_properties(${PROJECT_NAME} PROPERTIES
             MACOSX_BUNDLE_ICON_FILE "icon.icns"
-            RESOURCE "${CMAKE_CURRENT_SOURCE_DIR}/resources/app/icon.icns"
         )
+        set_source_files_properties("${QUEMUSIC_BUNDLE_ICNS}" PROPERTIES
+            MACOSX_PACKAGE_LOCATION Resources
+        )
+        target_sources(${PROJECT_NAME} PRIVATE "${QUEMUSIC_BUNDLE_ICNS}")
+    else()
+        message(WARNING "QueMusic: 缺少 resources/app/icon.icns，bundle 将没有图标；"
+            "在 macOS 上运行 python3 packaging/make-icons.py icns 生成")
     endif()
 endif()
 
@@ -192,6 +202,10 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         resources/window-bar/setting.svg resources/window-bar/settingd.svg
         resources/icon.ico
         resources/icon.png
+        resources/app/icon-macos-canvas-modern.png
+        resources/app/icon-macos-canvas-legacy.png
+        resources/tray-icon.png
+        resources/tray-icon@2x.png
         resources/loader.gif
         resources/pic/back1.jpg
         resources/pic/back2.jpg
@@ -535,3 +549,4 @@ if(UNIX AND NOT APPLE)
                 RENAME ${QUE_MUSIC_APP_ID}.png)
     endforeach()
 endif()
+
