@@ -2,6 +2,7 @@
 // Copyright (c) 2026 QueMusic Contributors
 #pragma once
 
+#include <cstdint>
 #include <functional>
 
 namespace MacAppLifecycle
@@ -28,4 +29,11 @@ void activateApplication();
 // 在无窗口 Accessory 进程里从 CFRunLoopSource（如 IPC / QTimer / QueuedConnection）调用
 // QCoreApplication::quit()/exit() 时，AppKit 的 [NSApp stop:] 只有在消费一个 NSEvent 后才退出。
 void wakeEventLoop();
+
+// 配置悬浮桌面部件对应的 macOS NSWindow：
+// - hidesOnDeactivate = NO：确保 Accessory 形态的 Daemon 进程失焦时不隐藏 Qt::Tool 悬浮窗
+// - hasShadow：桌面歌词关闭原生阴影以避免 WindowServer 产生模糊重影
+// - level：按需置顶（NSFloatingWindowLevel）或普通层级（NSNormalWindowLevel）
+// - collectionBehavior：跨所有桌面空间显示且允许叠加在全屏应用之上
+void configureFloatingWindow(std::uintptr_t winId, bool staysOnTop, bool hasShadow);
 } // namespace MacAppLifecycle

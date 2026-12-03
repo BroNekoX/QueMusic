@@ -128,4 +128,22 @@ void wakeEventLoop()
         [NSApp postEvent:event atStart:YES];
 }
 
+void configureFloatingWindow(std::uintptr_t winId, bool staysOnTop, bool hasShadow)
+{
+    if (winId == 0)
+        return;
+    NSView *view = (__bridge NSView *)reinterpret_cast<void *>(winId);
+    NSWindow *window = view ? view.window : nil;
+    if (!window)
+        return;
+
+    window.hidesOnDeactivate = NO;
+    window.hasShadow = hasShadow ? YES : NO;
+    window.level = staysOnTop ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+                                | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if ([window isKindOfClass:[NSPanel class]])
+        ((NSPanel *)window).becomesKeyOnlyIfNeeded = YES;
+}
+
 } // namespace MacAppLifecycle
