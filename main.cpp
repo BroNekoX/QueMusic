@@ -74,6 +74,15 @@ static void applyRenderOptions(const QString &configPath)
         qputenv("QSG_NO_VSYNC", "1");
     if (!options.qmlAnimator)
         qputenv("QSG_USE_SIMPLE_ANIMATION_DRIVER", "1");
+
+    // Qt 6.12 回归规避：QSGRhiDistanceFieldGlyphCache/QSGAreaAllocator 在 maxTex=16384
+    // (Metal 返回值) 下会把字形图集面积扩到 16384x16384，每次扩容都要新建等大的
+    // CPU QByteArray 与 MTLTexture（实测渲染大量 CJK 字形时 phys_footprint 峰值可达
+    // 1.2~2.2 GB、单块 Metal 纹理 260 MB）。限到 2048 后每张 R8 纹理仅 4 MB，
+    // 内存表现回到 Qt 6.10.3 水平（详见排查记录）。Qt 自带同名环境变量开关，
+    // 用户显式设置时不覆盖。
+    if (qEnvironmentVariableIsEmpty("QSG_DISTANCEFIELD_MAX_TEXTURE_SIZE"))
+        qputenv("QSG_DISTANCEFIELD_MAX_TEXTURE_SIZE", "2048");
 }
 
 static void applyCoreMetadata(QCoreApplication &application)
