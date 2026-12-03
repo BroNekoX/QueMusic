@@ -91,7 +91,9 @@ public:
     set(int, logLevel, 1) \
     set(bool, isFirst, true) \
     set(QString, pluginServer, QStringLiteral("http://8.133.18.144/")) \
-    set(bool, autoPluginUpdate, false)
+    set(bool, autoPluginUpdate, false) \
+    set(bool, desktopLyricsOn, false) \
+    set(bool, desktopMiniPlayerOn, false)
 
 #define QUE_MUSIC_OPTION(TYPE, NAME, DEFAULT) \
     Q_PROPERTY(TYPE NAME READ NAME WRITE set_##NAME NOTIFY NAME##Changed FINAL) \
