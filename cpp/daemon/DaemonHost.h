@@ -8,6 +8,7 @@
 #include "ipc/SpectrumShm.h"
 
 #include <QCborMap>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -76,6 +77,9 @@ private:
     QTimer m_heartbeatTimer;
     QSet<QLocalSocket *> m_uiClients;
     QSet<QLocalSocket *> m_gracefulClosingClients;
+    // 已 startDetached UI 进程但尚未等到其 AppHello 握手期间为 valid：
+    // 这段窗口内的再次唤起请求直接忽略，避免快速连点托盘拉起多个 UI 进程
+    QElapsedTimer m_uiLaunchClock;
     bool m_started = false;
     bool m_quitting = false;
     bool m_trayTipShown = false;

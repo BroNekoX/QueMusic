@@ -45,6 +45,8 @@ namespace {
 
 constexpr int kClientQuitWaitMs = 1500;
 constexpr int kHeartbeatIntervalMs = 15000;
+// UI 进程从启动到完成 AppHello 握手的等待上限；超时后允许再次唤起
+constexpr qint64 kUiLaunchPendingMs = 8000;
 
 const QStringList &audioExtensions()
 {
@@ -197,10 +199,18 @@ void DaemonHost::showUi()
         return;
     }
 
+    // 首次触发已 startDetached UI 进程但尚未等到其 AppHello 握手期间，忽略后续
+    // 唤起请求（UI 进程启动后本就会自行显示主窗口），防止快速连点托盘拉起多个
+    // UI 进程、开出多个主窗口；握手成功（handleAppHello）或超时后解除。
+    if (m_uiLaunchClock.isValid() && m_uiLaunchClock.elapsed() < kUiLaunchPendingMs)
+        return;
+    m_uiLaunchClock.start();
+
     const QString exe = QCoreApplication::applicationFilePath();
     qint64 pid = 0;
     if (!QProcess::startDetached(exe, {QStringLiteral("--ui")}, QString(), &pid)) {
         qWarning() << "[DaemonHost] Failed to launch UI client:" << exe;
+        m_uiLaunchClock.invalidate();
         return;
     }
 #if defined(Q_OS_WIN)
@@ -304,6 +314,8 @@ void DaemonHost::handleAppHello(QLocalSocket *client, qint64 id, const QCborMap 
 
     m_uiClients.insert(client);
     m_gracefulClosingClients.remove(client);
+    // UI 进程握手完成，解除 showUi 的启动挂起守卫
+    m_uiLaunchClock.invalidate();
     if (!m_heartbeatTimer.isActive())
         m_heartbeatTimer.start();
 
