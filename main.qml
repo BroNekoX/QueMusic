@@ -31,8 +31,12 @@ Window {
         Options.mainSearchInput = mainSearchInput;
         Options.musicpic = picWidget;
         Options.mainTip = mainTip;
-        windowAgent.setup(window);
-        windowAgent.setTitleBar(titleBar);
+        // offscreen/minimal 等非原生平台没有真实窗口句柄，QWK 会拿到合成 winId
+        // （offscreen 从 1 起）并在 CocoaWindowContext 里崩溃；仅原生平台挂载
+        if(!(Qt.platform.pluginName === "offscreen" || Qt.platform.pluginName === "minimal")) {
+            windowAgent.setup(window);
+            windowAgent.setTitleBar(titleBar);
+        }
         // dark-mode / extra-margins / title-bar-height 是 Windows 专有属性
         if(!Options.isMacOS) {
             // dwm-blur acrylic-material mica mica-alt

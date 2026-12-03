@@ -207,8 +207,17 @@ void DaemonHost::showUi()
     m_uiLaunchClock.start();
 
     const QString exe = QCoreApplication::applicationFilePath();
+    // daemon 可能运行在无头环境（CI offscreen / 后台服务）下，QT_QPA_PLATFORM 若随之
+    // 传给 UI 进程，QWK 的 CocoaWindowContext 会拿到 offscreen 平台的合成 winId，
+    // 在 ensureWindowProxy 里 [NSView* 1 class] 直接段错误；UI 进程必须以默认平台插件启动
+    QProcess uiProcess;
+    uiProcess.setProgram(exe);
+    uiProcess.setArguments({QStringLiteral("--ui")});
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("QT_QPA_PLATFORM"));
+    uiProcess.setProcessEnvironment(env);
     qint64 pid = 0;
-    if (!QProcess::startDetached(exe, {QStringLiteral("--ui")}, QString(), &pid)) {
+    if (!uiProcess.startDetached(&pid)) {
         qWarning() << "[DaemonHost] Failed to launch UI client:" << exe;
         m_uiLaunchClock.invalidate();
         return;
