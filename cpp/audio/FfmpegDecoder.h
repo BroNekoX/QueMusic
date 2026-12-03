@@ -57,8 +57,8 @@ public:
     int readFrames(float *out, int frames);
     bool seekTo(qint64 ms);
 
-    void abort() { m_abort.store(true, std::memory_order_relaxed); }
-    void clearAbort() { m_abort.store(false, std::memory_order_relaxed); }
+    void abort();
+    void clearAbort();
 
 private:
     static int interruptCallback(void *opaque);

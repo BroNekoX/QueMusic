@@ -3,10 +3,13 @@
 //
 #include "FfmpegDecoder.h"
 
+#include <QDebug>
 #include <QFileInfo>
 #include <QtGlobal>
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -16,6 +19,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
+#include <libavutil/log.h>
 #include <libavutil/mathematics.h>
 #include <libswresample/swresample.h>
 }
@@ -23,6 +27,26 @@ extern "C" {
 namespace {
 
 std::once_flag g_networkInit;
+std::atomic<int> g_abortingDecoders{0};
+
+void ffmpegLogCallback(void *avcl, int level, const char *fmt, va_list vl)
+{
+    if (level > AV_LOG_ERROR)
+        return;
+
+    char line[512];
+    int printPrefix = 1;
+    av_log_format_line(avcl, level, fmt, vl, line, sizeof(line), &printPrefix);
+
+    // 主动中断/停播/退出时，HTTP/M4A 读流被 interruptCallback 掐断后 FFmpeg mov 解封装器
+    // 会打印 "stream 0, offset ...: partial file" 等伴随错误，属于预期行为，直接静音。
+    if (g_abortingDecoders.load(std::memory_order_relaxed) > 0)
+        return;
+
+    const QString text = QString::fromUtf8(line).trimmed();
+    if (!text.isEmpty())
+        qWarning().noquote() << "[ffmpeg]" << text;
+}
 
 QString avErrorText(int err)
 {
@@ -59,6 +83,19 @@ FfmpegDecoder::FfmpegDecoder() = default;
 FfmpegDecoder::~FfmpegDecoder()
 {
     close();
+    clearAbort();
+}
+
+void FfmpegDecoder::abort()
+{
+    if (!m_abort.exchange(true, std::memory_order_relaxed))
+        g_abortingDecoders.fetch_add(1, std::memory_order_relaxed);
+}
+
+void FfmpegDecoder::clearAbort()
+{
+    if (m_abort.exchange(false, std::memory_order_relaxed))
+        g_abortingDecoders.fetch_sub(1, std::memory_order_relaxed);
 }
 
 int FfmpegDecoder::interruptCallback(void *opaque)
@@ -70,7 +107,10 @@ int FfmpegDecoder::interruptCallback(void *opaque)
 bool FfmpegDecoder::open(const QString &pathOrUrl, QString *error, const QByteArray &httpHeaders)
 {
     close();
-    std::call_once(g_networkInit, [] { avformat_network_init(); });
+    std::call_once(g_networkInit, [] {
+        av_log_set_callback(&ffmpegLogCallback);
+        avformat_network_init();
+    });
 
     m_fmt = avformat_alloc_context();
     if (!m_fmt) {
