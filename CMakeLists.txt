@@ -47,6 +47,7 @@ qt_add_executable(${PROJECT_NAME}
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/desktopwidgets
     ${CMAKE_CURRENT_SOURCE_DIR}/widgets
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/playback
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/webdav
@@ -280,6 +281,14 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/daemon/PlaybackRpcHandler.h
         cpp/daemon/ApiRpcHandler.cpp
         cpp/daemon/ApiRpcHandler.h
+        cpp/desktopwidgets/DesktopWidgetTheme.cpp
+        cpp/desktopwidgets/DesktopWidgetTheme.h
+        cpp/desktopwidgets/DesktopLyricsWindow.cpp
+        cpp/desktopwidgets/DesktopLyricsWindow.h
+        cpp/desktopwidgets/DesktopMiniPlayerWindow.cpp
+        cpp/desktopwidgets/DesktopMiniPlayerWindow.h
+        cpp/desktopwidgets/DesktopWidgetsController.cpp
+        cpp/desktopwidgets/DesktopWidgetsController.h
         cpp/ipc/IpcProtocol.cpp
         cpp/ipc/IpcProtocol.h
         cpp/ipc/IpcServer.cpp
