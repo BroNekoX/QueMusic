@@ -131,7 +131,7 @@ Rectangle {
     Connections {
         target: MusicApi
         function onLyricFuncted(): void {
-            if(lyricLoader.item) {
+            if (lyricLoader.item && typeof lyricLoader.item.timerFunction === "function") {
                 lyricLoader.item.timerFunction();
             }
         }

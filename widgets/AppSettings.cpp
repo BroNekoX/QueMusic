@@ -1,7 +1,31 @@
 #include "AppSettings.h"
 
+#include <QColor>
+#include <QList>
+#include <QMetaType>
+
+namespace {
+
+void ensureSettingsMetaTypesRegistered()
+{
+    // QSettings::IniFormat 读盘时会解析全部键（包括 Style/colorList 的 @Variant(QList<QColor>)）；
+    // 任意进程在打开 QSettings 前必须先注册该元类型，避免 QVariant::load 报 unknown user type
+    // 并在后续 sync() 时把 colorList 覆写成 @Invalid()。
+    static const int colorListTypeId = qRegisterMetaType<QList<QColor>>("QList<QColor>");
+    Q_UNUSED(colorListTypeId);
+}
+
+const QString &prepareSettingsPath(const QString &path)
+{
+    ensureSettingsMetaTypesRegistered();
+    return path;
+}
+
+} // namespace
+
 QSettings &AppSettings::settings()
 {
+    ensureSettingsMetaTypesRegistered();
     static QSettings *instance = nullptr;
     if (!instance)
         instance = new QSettings();
@@ -29,7 +53,7 @@ void AppSettings::sync()
 }
 
 SettingsFile::SettingsFile(const QString &path)
-    : m_settings(path, QSettings::IniFormat)
+    : m_settings(prepareSettingsPath(path), QSettings::IniFormat)
 {
 }
 

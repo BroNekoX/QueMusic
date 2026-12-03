@@ -416,7 +416,7 @@ Window {
             height: parent.height
             visible: false
             asynchronous: true
-            sourceSize: Qt.size(Math.max(1, width), Math.max(1, height))
+            sourceSize: Qt.size(1920, 1080)
             fillMode: Image.PreserveAspectCrop
         }
 

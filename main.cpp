@@ -6,6 +6,7 @@
 // Copyright (C) 2021-2023 wangwenx190 (Yuhang Zhao)
 #include <QApplication>
 #include <QCborMap>
+#include <QColor>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDebug>
@@ -16,9 +17,11 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QIcon>
+#include <QList>
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QMetaObject>
+#include <QMetaType>
 #include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
@@ -296,6 +299,10 @@ static int runDaemon(int argc, char *argv[])
     const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
+
+    // Daemon 不构造 Style 单例；在任何 QSettings/AppSettings 读盘之前注册 QList<QColor>，
+    // 防止 QVariant::load 报 unknown user type 并在 sync() 时将 Style/colorList 写坏为 @Invalid()
+    qRegisterMetaType<QList<QColor>>("QList<QColor>");
 
 #if defined(Q_OS_MACOS)
     // Daemon 进程绝不显示 Dock 图标与运行圆点，仅以菜单栏托盘常驻
