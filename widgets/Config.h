@@ -37,6 +37,7 @@ public:
 // 预处理设置项，让他编译生成设置项内容
 #define QUE_MUSIC_OPTIONS(set) \
     set(bool, closeToManage, false) \
+    set(int, trayLeftClickAction, 1) \
     set(bool, rememberWindow, false) \
     set(int, winX, 0) \
     set(int, winY, 0) \

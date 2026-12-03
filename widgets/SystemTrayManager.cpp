@@ -3,9 +3,15 @@
 
 #include "SystemTrayManager.h"
 
+#include "Config.h"
+#if defined(Q_OS_MACOS)
+#include "platform/mac/MacTrayMenu.h"
+#endif
+
 #include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QIcon>
 #include <QMenu>
 #include <QSize>
@@ -58,13 +64,32 @@ SystemTrayManager::SystemTrayManager(QObject *parent)
     QAction *quitAction = m_menu->addAction(QStringLiteral("退出 QueMusic"));
     connect(quitAction, &QAction::triggered, this, &SystemTrayManager::quitRequested);
 
+#if defined(Q_OS_MACOS)
+    // macOS 上 Qt 把常驻菜单映射为 NSStatusItem.menu：左键也会弹出菜单（与左键
+    // 行为设置冲突）。这里不常驻菜单，由 showTrayMenu() 在弹出时临时挂载。
+#else
     m_tray->setContextMenu(m_menu);
+#endif
     m_tray->setIcon(trayIcon());
     updateToolTip();
 
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+#if defined(Q_OS_MACOS)
+        // 临时挂载的菜单开始跟踪时会再次触发激活；忽略这次回声。
+        if (m_tray->contextMenu())
+            return;
+        if (reason == QSystemTrayIcon::Context) {
+            showTrayMenu();
+            return;
+        }
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
-            emit showWindowRequested();
+            dispatchLeftClick();
+#else
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+            dispatchLeftClick();
+        // Windows/Linux：右键菜单由平台按 setContextMenu 原生展示，
+        // 这里不处理 Context，避免重复弹菜单。
+#endif
     });
 
     if (available())
@@ -83,6 +108,35 @@ SystemTrayManager::~SystemTrayManager()
 bool SystemTrayManager::available() const
 {
     return QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+// 按设置分发托盘左键/双击动作：0=打开托盘菜单、1=打开主窗口（默认）、
+// 2=播放/暂停。每次点击时实时读取 Config，设置改动即时生效。
+void SystemTrayManager::dispatchLeftClick()
+{
+    switch (Config::instance()->trayLeftClickAction()) {
+    case 0:
+        showTrayMenu();
+        break;
+    case 2:
+        emit playPauseRequested();
+        break;
+    default:
+        emit showWindowRequested();
+        break;
+    }
+}
+
+void SystemTrayManager::showTrayMenu()
+{
+    if (!m_menu)
+        return;
+#if defined(Q_OS_MACOS)
+    // 优先借状态栏按钮呈现原生下拉；无法定位按钮时退回 QMenu::popup。
+    if (MacTrayMenu::showTrayContextMenu(m_tray, m_menu))
+        return;
+#endif
+    m_menu->popup(QCursor::pos());
 }
 
 void SystemTrayManager::hide()

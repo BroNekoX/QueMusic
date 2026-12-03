@@ -438,6 +438,14 @@ elseif(APPLE)
     target_compile_options(quemusic_app_mac PRIVATE "-fobjc-arc")
     target_link_libraries(quemusic_app_mac PUBLIC "-framework AppKit")
     target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_app_mac)
+
+    # macOS 托盘原生菜单（左键行为可配置后菜单只在弹出瞬间临时挂载）：同上单独成库
+    add_library(quemusic_tray_mac STATIC
+        cpp/platform/mac/MacTrayMenu.h
+        cpp/platform/mac/MacTrayMenu.mm)
+    target_compile_options(quemusic_tray_mac PRIVATE "-fobjc-arc")
+    target_link_libraries(quemusic_tray_mac PUBLIC Qt6::Widgets "-framework AppKit")
+    target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_tray_mac)
 elseif(TARGET Qt6::DBus)
     target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_HAS_MPRIS)
     target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::DBus)

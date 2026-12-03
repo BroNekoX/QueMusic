@@ -675,6 +675,18 @@ QScrollView {
                 }
 
                 SettingItemCard {
+                    label: "托盘左键点击"
+                    tip: "左键点击托盘图标时执行的动作；右键始终打开托盘菜单"
+                    QDrop {
+                        choice: Config.trayLeftClickAction
+                        model: ["打开托盘菜单", "打开主窗口", "播放/暂停"]
+                        onTransformed: (choiced) => {
+                            Config.trayLeftClickAction = choiced
+                        }
+                    }
+                }
+
+                SettingItemCard {
                     label: "记住窗口"
                     tip: "下次启动将恢复原来的窗口位置和大小"
                     QSwitch {
