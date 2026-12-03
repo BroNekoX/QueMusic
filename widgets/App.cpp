@@ -19,6 +19,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QEvent>
+#include <QProcess>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
@@ -72,6 +73,7 @@ App::App(QQmlEngine *engine)
             if (!m_quitting && !m_closingUi) {
                 qInfo() << "[App] Daemon IPC 已断开，退出 UI 进程";
                 m_quitting = true;
+                armUiExitSafetyNet();
                 QCoreApplication::exit(0);
 #if defined(Q_OS_MACOS)
                 MacAppLifecycle::wakeEventLoop();
@@ -184,6 +186,7 @@ void App::onIpcEvent(const QString &event, const QCborMap &payload)
             window->deleteLater();
         }
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        armUiExitSafetyNet();
         QCoreApplication::exit(0);
 #if defined(Q_OS_MACOS)
         MacAppLifecycle::wakeEventLoop();
@@ -273,6 +276,31 @@ void App::checkAutoExitAfterFloatingClose()
         QTimer::singleShot(0, this, &App::exitUiToTray);
 }
 
+// UI 进程退出兜底（macOS）：「事件循环退出 → QML 引擎销毁 → 进程结束」链路
+// 偶发卡在销毁竞态里（低概率，实测一轮会话 8 次关窗中出现 1 次），进程会以
+// 「无窗口 Foreground」形态残留——Dock 里留下带运行圆点的图标，点击它还会
+// 经 LaunchServices 再拉起一个实例，造成双图标。两道保险让这个症状在结构上
+// 不可能出现：
+//   1) 主动把激活策略切到 Accessory：Dock 图标立刻消失，即使进程卡住也不会
+//      残留图标与圆点；
+//   2) 挂一个不依赖 Qt 事件循环的外部看门狗：4 秒后本进程若还活着（正常
+//      1 秒内退完）就强杀。UI 进程不落盘业务数据（窗口几何已在 saveWindow
+//      持久化，播放/队列状态由 Daemon 持有），强杀无副作用。
+// 看门狗先核对 pid 对应的命令行仍是 QueMusic 再杀，避免 pid 复用误伤。
+void App::armUiExitSafetyNet()
+{
+#if defined(Q_OS_MACOS)
+    MacAppLifecycle::setDockIconVisible(false);
+    const qint64 pid = QCoreApplication::applicationPid();
+    QProcess::startDetached(
+        QStringLiteral("/bin/sh"),
+        {QStringLiteral("-c"),
+         QStringLiteral("sleep 4; ps -p %1 -o command= 2>/dev/null | grep -q QueMusic"
+                        " && kill -9 %1")
+             .arg(pid)});
+#endif
+}
+
 void App::exitUiToTray()
 {
     if (!isUiClient() || m_quitting || m_closingUi)
@@ -294,6 +322,8 @@ void App::exitUiToTray()
     }
 
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    qInfo() << "[App][生命周期] exitUiToTray: 即将 exit(0)";
+    armUiExitSafetyNet();
     QCoreApplication::exit(0);
 #if defined(Q_OS_MACOS)
     MacAppLifecycle::wakeEventLoop();
@@ -490,6 +520,7 @@ void App::finalizeQuit()
             IpcClient::instance()->disconnectFromServer();
         }
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        armUiExitSafetyNet();
         QCoreApplication::exit(0);
 #if defined(Q_OS_MACOS)
         MacAppLifecycle::wakeEventLoop();

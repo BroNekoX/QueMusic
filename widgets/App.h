@@ -63,6 +63,8 @@ private:
     void checkAutoExitAfterFloatingClose();
     void exitUiToTray();
     void collapseToTray();
+    // UI 进程退出兜底：撤 Dock 图标 + 外部看门狗强杀（详见 App.cpp 实现注释）
+    void armUiExitSafetyNet();
     void onGlobalFontChanged();
     void initTray();
     void finalizeQuit();

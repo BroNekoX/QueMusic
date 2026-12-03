@@ -467,6 +467,7 @@ static int runUiClient(int argc, char *argv[], const LaunchOptions &launch)
 
     const int exitCode = application.exec();
     // UiClient 不调用 AppSettings::sync()，避免覆盖 Daemon 独占写入的 QueMusic.ini
+    qInfo() << "[UI][生命周期] 事件循环已退出 code=" << exitCode << "，进程即将结束";
     delete MusicApiService::instance();
     return exitCode;
 }
