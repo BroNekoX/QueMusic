@@ -107,7 +107,31 @@ jobs:
           LD_LIBRARY_PATH: ${{ env.QT_DIR }}/${{ env.QT_VERSION }}/gcc_64/lib
         run: |
           chmod +x tests/smoke-stderr.sh
-          tests/smoke-stderr.sh build/bin/QueMusic 12
+          tests/smoke-stderr.sh build/bin/QueMusic 12 || SMOKE_RC=$?
+          if [ "${SMOKE_RC:-0}" -ne 0 ]; then
+            # 段错误没有 stderr 可看（v0.9.0 的 QWK 空指针就是这么哑掉的）。
+            # 失败时用 gdb 重跑一次拿崩溃栈，只跟启动进程（=UI 进程，daemon 是
+            # startDetached 的孤儿进程，gdb 默认不 follow）。
+            # 注意先杀掉上一次冒烟留下的 daemon 孤儿：否则重跑会在
+            # ForwardedToExisting 处直接退出，永远复现不了崩溃。
+            echo "::group::崩溃回溯（gdb）"
+            pkill -f "$PWD/build/bin/QueMusic" >/dev/null 2>&1 || true
+            pkill -f 'QueMusic --daemon' >/dev/null 2>&1 || true
+            sleep 1
+            sudo apt-get install -y --no-install-recommends gdb >/dev/null 2>&1 || true
+            if command -v gdb >/dev/null 2>&1; then
+              QT_QPA_PLATFORM=offscreen QT_LOGGING_RULES="qt.qpa.*=false" \
+              timeout 25 gdb -batch \
+                -ex 'set pagination off' \
+                -ex 'handle SIGPIPE nostop noprint pass' \
+                -ex run -ex 'echo \n===== BACKTRACE =====\n' -ex 'bt 30' \
+                --args build/bin/QueMusic 2>&1 | tail -60 || true
+            else
+              echo "（gdb 不可用，跳过回溯）"
+            fi
+            echo "::endgroup::"
+            exit "$SMOKE_RC"
+          fi
 
       - name: API 自检（离屏）
         env:

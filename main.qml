@@ -17,6 +17,13 @@ Window {
     color: Theme.primaryColor
     title: "QueMusic"
 
+    // 是否为有真实窗口句柄的原生平台。QWK 的 context 只在 setup() 里创建，
+    // 且它的所有公开方法都不做空指针防护——非原生平台（offscreen/minimal）跳过
+    // setup 后再调 windowAgent 任何方法都是空指针段错误（Linux CI 冒烟即因此挂掉）。
+    // 因此本文件里所有 windowAgent 调用都必须以 nativeWindowPlatform 为前提。
+    readonly property bool nativeWindowPlatform:
+        Qt.platform.pluginName !== "offscreen" && Qt.platform.pluginName !== "minimal"
+
     Component.onCompleted: {
         Options.dialog = globalDialog;
         Options.desktop = desktopPlayer;
@@ -32,13 +39,15 @@ Window {
         Options.musicpic = picWidget;
         Options.mainTip = mainTip;
         // offscreen/minimal 等非原生平台没有真实窗口句柄，QWK 会拿到合成 winId
-        // （offscreen 从 1 起）并在 CocoaWindowContext 里崩溃；仅原生平台挂载
-        if(!(Qt.platform.pluginName === "offscreen" || Qt.platform.pluginName === "minimal")) {
+        // （offscreen 从 1 起）并在 CocoaWindowContext 里崩溃；仅原生平台挂载。
+        // 跳过 setup 之后 context 为 null，后面所有 windowAgent 调用都必须带
+        // nativeWindowPlatform 判断（见根属性处的注释）。
+        if(nativeWindowPlatform) {
             windowAgent.setup(window);
             windowAgent.setTitleBar(titleBar);
         }
         // dark-mode / extra-margins / title-bar-height 是 Windows 专有属性
-        if(!Options.isMacOS) {
+        if(nativeWindowPlatform && !Options.isMacOS) {
             // dwm-blur acrylic-material mica mica-alt
             windowAgent.setWindowAttribute("dark-mode", false);
             if(Config.noWindowKit) {
@@ -94,9 +103,17 @@ Window {
 
     // 标题栏是窗口拖拽区：插件挂进去的对象要标记可命中，否则点击会被拖拽吞掉
     function syncTitleBarHitTest(): void {
+        if(!nativeWindowPlatform)
+            return;
         const kids = barRightWidgets.children;
         for (let i = 0; i < kids.length; ++i)
             windowAgent.setHitTestVisible(kids[i], true);
+    }
+
+    // 标题栏插件/子项统一从这里标记可命中：非原生平台 QWK 未挂载，直接跳过
+    function markTitleHitTest(item): void {
+        if(nativeWindowPlatform)
+            windowAgent.setHitTestVisible(item, true);
     }
 
     function doSearch(text: string): void {
@@ -181,7 +198,7 @@ Window {
             y: 10
             width: 140
             height: 40
-            Component.onCompleted: windowAgent.setHitTestVisible(appTitleBlock, true)
+            Component.onCompleted: window.markTitleHitTest(appTitleBlock)
         }
 
         Row {
@@ -204,7 +221,7 @@ Window {
                         Options.exitIndex -= 1
                     }
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(returnButton, true);
+                Component.onCompleted: window.markTitleHitTest(returnButton)
             }
 
             QTextField {
@@ -230,7 +247,7 @@ Window {
                     window.doSearch(text);
                     searchCard.close();
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(mainSearchInput, true);
+                Component.onCompleted: window.markTitleHitTest(mainSearchInput)
                 background: Rectangle {
                     radius: 18
                     color: Theme.primaryColor
@@ -284,7 +301,7 @@ Window {
                         window.showFullScreen();
                     }
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(fullScreenButton, true);
+                Component.onCompleted: window.markTitleHitTest(fullScreenButton)
             }
 
             QWKButton {
@@ -295,7 +312,7 @@ Window {
                 onClicked: {
                     settingsView.active = true;
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(settingButton, true);
+                Component.onCompleted: window.markTitleHitTest(settingButton)
             }
 
             QWKButton {
@@ -303,6 +320,8 @@ Window {
                 source: Options.darkis || titleBar.toBarLyric ? "qrc:/QueMusic/resources/window-bar/minimized.svg" : "qrc:/QueMusic/resources/window-bar/minimize.svg"
                 onClicked: window.showMinimized();
                 Component.onCompleted: {
+                    if(!window.nativeWindowPlatform)
+                        return; // 非原生平台 QWK 未挂载，不能注册系统按钮
                     if(Options.isMacOS) {
                         visible = false;
                     } else {
@@ -324,6 +343,8 @@ Window {
                     }
                 }
                 Component.onCompleted: {
+                    if(!window.nativeWindowPlatform)
+                        return; // 非原生平台 QWK 未挂载，不能注册系统按钮
                     if(Options.isMacOS) {
                         visible = false;
                     } else {
@@ -340,6 +361,8 @@ Window {
                 hoverColor: "#ee4848"
                 onClicked: App.requestClose()
                 Component.onCompleted: {
+                    if(!window.nativeWindowPlatform)
+                        return; // 非原生平台 QWK 未挂载，不能注册系统按钮
                     if(Options.isMacOS) {
                         visible = false;
                     } else {
@@ -359,7 +382,8 @@ Window {
         Connections {
             target: Options
             function onChangeTheme(): void {
-                windowAgent.setWindowAttribute("dwm-blur", false);
+                if(window.nativeWindowPlatform)
+                    windowAgent.setWindowAttribute("dwm-blur", false); // 非原生平台 QWK 未挂载，跳过
                 if(Style.backmode === 0) {
                     backGround.visible = false;
                     sidebar.color = Style.sidebarColor ? Theme.secondaryColor : Theme.primaryColor;
@@ -402,10 +426,12 @@ Window {
                     sidebar.color = Theme.primaryBlurColor;
                     window.color = "transparent";
                     mainContent.color = Theme.primaryBlurColor;
-                    if(Options.isMacOS) {
-                        windowAgent.setWindowAttribute("blur-effect", "none");
-                    } else {
-                        windowAgent.setWindowAttribute("dwm-blur", true);
+                    if(window.nativeWindowPlatform) {
+                        if(Options.isMacOS) {
+                            windowAgent.setWindowAttribute("blur-effect", "none");
+                        } else {
+                            windowAgent.setWindowAttribute("dwm-blur", true);
+                        }
                     }
                     backGround.source = "";
                 }

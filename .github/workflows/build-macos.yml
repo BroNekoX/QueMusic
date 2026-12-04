@@ -33,6 +33,11 @@ jobs:
       # 刻意不用 macos-latest：它会随新系统发布漂移（现已指向 macOS 26），
       # 导致同一份代码在不同时间构建出不同的系统基线。
       # 两个 runner 都按「原生架构」构建，DMG 名用 uname -m 区分（arm64 / x86_64）。
+      # 注意：macOS arm64 runner 长期容量紧张，偶发 job 在排队阶段被取消，注解为
+      #   “The job was not acquired by Runner of type hosted even after multiple attempts”
+      # （伴随 notice “Due to capacity constraints, jobs targeting macOS arm64 runners
+      #   may experience longer queue times”）。这不是工作流/镜像问题，直接
+      # Re-run failed jobs 即可，无需改任何东西。
       matrix:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}

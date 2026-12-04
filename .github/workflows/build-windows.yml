@@ -36,13 +36,67 @@ jobs:
       - name: Install Qt 6.12.1 (aqtinstall)
         shell: pwsh
         run: |
-          pip install aqtinstall
+          # 两个坑，都是 v0.9.0 首次 CI 踩出来的：
+          #
+          # 1) aqtinstall 3.3.0（PyPI 最新）装不了 Qt ≥ 6.11 的 Windows desktop 包：
+          #    download.qt.io 重构了仓库结构（qt6_6121/qt6_6121_mingw/qt.<pkg>/ 三层嵌套、
+          #    归档改名带平台串），aqt 拉 Updates.xml 直接失败（issue #1007，修复 PR
+          #    #1000 "Support Qt 6.11+ for Windows x64" 已合并但一直没发版）。
+          #    所以这里装已合并的修复提交（钉死 SHA，不用会漂移的分支名），
+          #    aqtinstall 出 > 3.3.0 的 release 后改回 `pip install aqtinstall`。
+          #
+          # 2) PowerShell 对原生命令的非 0 退出【不会】中止脚本，步骤退出码只看
+          #    最后一条命令。上面任何一条 aqt 失败都会被静默吞掉，步骤照样绿，
+          #    直到 cmake 才爆出不知所云的 find_package(Qt6) 错误。
+          #    所以每条命令都必须显式检查 $LASTEXITCODE。
+          pip install git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          if ($LASTEXITCODE -ne 0) { throw "pip install aqtinstall 失败" }
+
           aqt install-qt windows desktop 6.12.1 win64_mingw -O "D:/Qt" -m qtmultimedia qtshadertools qt5compat
-          aqt install-tool windows desktop tools_mingw1310 -O "D:/Qt"
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-qt 失败（Qt ≥6.11 需 aqtinstall 的 6.11+ 仓库结构支持，见 issue #1007）" }
+
+          # Qt 6.12.1 的 MinGW 归档随包捆绑的是 GCC 15.1 运行时（x86_64-15.1.0-rt_v12），
+          # 官方匹配的工具链是 tools_mingw1510；用旧的 mingw1310（GCC 13.1）编译能过、
+          # 运行时却可能因 libstdc++ 符号不匹配加载失败，必须跟 Qt 的构建工具链对齐。
+          aqt install-tool windows desktop tools_mingw1510 -O "D:/Qt"
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-tool tools_mingw1510 失败" }
+          if (-not (Test-Path "D:/Qt/Tools/mingw1510_64/bin/g++.exe")) {
+            throw "未在预期位置找到 D:/Qt/Tools/mingw1510_64/bin/g++.exe，检查 aqt 工具链目录布局"
+          }
+
           aqt install-tool windows desktop tools_ninja -O "D:/Qt"
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-tool tools_ninja 失败" }
+
           echo "D:/Qt/6.12.1/mingw_64/bin" | Out-File -Append $env:GITHUB_PATH
-          echo "D:/Qt/Tools/mingw1310_64/bin" | Out-File -Append $env:GITHUB_PATH
+          echo "D:/Qt/Tools/mingw1510_64/bin" | Out-File -Append $env:GITHUB_PATH
           echo "D:/Qt/Tools/Ninja" | Out-File -Append $env:GITHUB_PATH
+
+      # Qt 装完先验货再编译：找不到 Qt6Config.cmake 时把 D:/Qt 的目录树打出来再失败，
+      # 而不是让 cmake 抛一句 "Could not find a package configuration file" 就完事。
+      # （与 build-macos.yml 的 Locate Qt installation 同一策略。）
+      - name: Locate Qt installation
+        shell: pwsh
+        run: |
+          $cfg = Get-ChildItem -Path "D:/Qt" -Recurse -Filter "Qt6Config.cmake" -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if (-not $cfg) {
+            Write-Host "!! FATAL: D:/Qt 下找不到 Qt6Config.cmake，实际目录结构："
+            Get-ChildItem "D:/Qt" -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+            Get-ChildItem "D:/Qt" -Recurse -Depth 3 -Directory -ErrorAction SilentlyContinue |
+              Select-Object -First 60 -ExpandProperty FullName
+            exit 1
+          }
+          # $cfg.FullName 形如 <prefix>/lib/cmake/Qt6/Qt6Config.cmake → 向上三级取 prefix
+          $prefix = (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $cfg.FullName)))
+          Write-Host "Found Qt at: $prefix"
+          foreach ($need in @(
+              "$prefix/lib/cmake/Qt6Multimedia/Qt6MultimediaConfig.cmake",
+              "$prefix/lib/cmake/Qt6ShaderTools/Qt6ShaderToolsConfig.cmake",
+              "$prefix/bin/Qt6Core.dll",
+              "$prefix/bin/qmake.exe")) {
+            if (-not (Test-Path $need)) { throw "Qt 安装不完整，缺少 $need（检查 aqt 的 -m 模块清单）" }
+          }
+          echo "QT_PREFIX=$prefix" | Out-File -Append $env:GITHUB_ENV
 
       - name: Sync FFmpeg import libs (if needed)
         shell: pwsh
@@ -52,15 +106,19 @@ jobs:
           $raw = [IO.File]::ReadAllText((Resolve-Path 'ffmpeg\lib\libavcodec.dll.a'), [Text.Encoding]::Latin1)
           if ($raw -notmatch 'avcodec-63\.dll') {
             Write-Host "重建 Windows FFmpeg 9.0.2 导入库..."
-            .\cmake\fetch_ffmpeg.ps1 -QtBin "D:/Qt/6.12.1/mingw_64/bin" -Toolchain "D:/Qt/Tools/mingw1310_64/bin"
+            .\cmake\fetch_ffmpeg.ps1 -QtBin "D:/Qt/6.12.1/mingw_64/bin" -Toolchain "D:/Qt/Tools/mingw1510_64/bin"
+            if ($LASTEXITCODE -ne 0) { throw "fetch_ffmpeg.ps1 重建导入库失败" }
           }
 
       - name: Configure (CMake)
         shell: pwsh
         run: |
+          # QT_PREFIX 由上面的 Locate Qt installation 步骤定位得到，不再写死
+          # D:/Qt/6.12.1/mingw_64（aqt 布局变化时把人引到歧途上）。
           cmake -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_PREFIX_PATH="D:/Qt/6.12.1/mingw_64"
+            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
         shell: pwsh
