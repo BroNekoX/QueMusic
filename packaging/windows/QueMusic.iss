@@ -55,7 +55,11 @@ WizardStyle=modern
 CloseApplications=yes
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\Chinese.isl"
+; 简体中文翻译随仓库分发（取自 jrsoftware/issrc 官方 main 分支）：
+; choco 的 innosetup 包只装英文 Default.isl、不带任何语言包，CI 上
+; compiler:Languages\Chinese.isl 会直接找不到；本地以前也是靠手工放置的
+; Chinese.isl。相对路径按本 .iss 所在目录解析，本地/CI 行为一致。
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
