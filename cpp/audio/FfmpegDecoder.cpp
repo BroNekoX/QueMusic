@@ -385,7 +385,8 @@ int FfmpegDecoder::decodeNextFrame()
             avcodec_send_packet(m_codecCtx, nullptr);
             continue;
         }
-        if (!m_abort.load(std::memory_order_relaxed))
+        // 排空结束的 AVERROR_EOF 是自然播完信号，不算解码错误
+        if (ret != AVERROR_EOF && !m_abort.load(std::memory_order_relaxed))
             m_error = ret;
         return 0;
     }
