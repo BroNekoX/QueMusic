@@ -86,8 +86,12 @@ jobs:
               Select-Object -First 60 -ExpandProperty FullName
             exit 1
           }
-          # $cfg.FullName 形如 <prefix>/lib/cmake/Qt6/Qt6Config.cmake → 向上三级取 prefix
-          $prefix = (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $cfg.FullName)))
+          # Qt6Config.cmake 固定在 <prefix>/lib/cmake/Qt6/ 下，直接剥掉已知后缀取
+          # prefix——比逐级 Split-Path 稳（上一版少数一级，把 lib 误当成了 prefix）。
+          $prefix = $cfg.FullName -replace '[/\\]lib[/\\]cmake[/\\]Qt6[/\\]Qt6Config\.cmake$', ''
+          if ($prefix -eq $cfg.FullName) {
+            throw "无法从 $($cfg.FullName) 推导 Qt prefix（路径结构与预期不符）"
+          }
           Write-Host "Found Qt at: $prefix"
           foreach ($need in @(
               "$prefix/lib/cmake/Qt6Multimedia/Qt6MultimediaConfig.cmake",
