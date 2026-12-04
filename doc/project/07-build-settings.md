@@ -57,7 +57,7 @@
 
 | 平台 | 属性 |
 |---|---|
-| 通用 | `qt_add_executable(QueMusic main.cpp $<$<PLATFORM_ID:Windows>:icon.rc>)`；`target_include_directories` 加入 `shaders/`、`cpp/`、`cpp/webdav`、`cpp/plugins`、`api/`、TagLib 的 5 个子目录 |
+| 通用 | `qt_add_executable(QueMusic main.cpp $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_BINARY_DIR}/icon.rc>)`（icon.rc 由 `configure_file(icon.rc.in …)` 生成）；`target_include_directories` 加入 `shaders/`、`cpp/`、`cpp/webdav`、`cpp/plugins`、`api/`、TagLib 的 5 个子目录 |
 | Windows | `WIN32_EXECUTABLE TRUE` |
 | Apple | `MACOSX_BUNDLE TRUE`、`MACOSX_BUNDLE_BUNDLE_NAME "QueMusic"`、`GUI_IDENTIFIER com.bronekox.quemusic`、`BUNDLE_VERSION`/`SHORT_VERSION_STRING = ${PROJECT_VERSION}`；`resources/app/icon.icns` 存在时额外设 `MACOSX_BUNDLE_ICON_FILE` 与 `RESOURCE`（CI 用 `sips`+`iconutil` 现场生成） |
 | Linux/macOS | `QUEMUSIC_QWK_RUNTIME_COPY` 为真时 POST_BUILD 拷 `QWindowKit::Core`、`QWindowKit::Quick` 到 exe 目录 |
@@ -529,8 +529,8 @@ python3 -m aqt install-qt linux desktop 6.10.3 linux_gcc_64 -O ~/Qt -m qtmultime
 | QWindowKit DLL | `QUEMUSIC_QWK_RUNTIME_COPY` 为真时（即非静态 QWK）POST_BUILD 把 `QWindowKit::Core` + `QWindowKit::Quick` 拷到 `$<TARGET_FILE_DIR>`；DLL 实际生成在 `build/_deps/qwindowkit-build` 下。用仓库子模块时 `QWINDOWKIT_BUILD_STATIC=ON` → 该拷贝关闭（静态库已链进 exe）；用系统共享版 QWindowKit 时才需要 |
 | 多媒体 ffmpeg 插件裁剪 | `qt_deploy_runtime` 之后删 `multimedia/ffmpegmediaplugin.dll` 与 `swscale-8.dll`（全项目不使用 `MediaPlayer`，约省 1.7 MB）；解码层所需的 `avcodec/avformat/avutil/swresample` 保留 |
 | SQL 驱动裁剪 | Windows 部署后删非 `qsqlite` 的驱动与 `libmysql/libssl/libcrypto`；Linux CI 在 Qt 安装目录直接删非 sqlite 驱动；macOS CI 同策略。项目只用 `QSQLITE` |
-| `icon.rc` | 根目录，`IDI_ICON1 ICON "resources/icon.ico"` + `VS_VERSION_INFO`（FileVersion/ProductVersion `0.1.0.0`，CompanyName `QueMusic Contributors`，Translation `0x0804,1200`）；仅在 Windows 作为源文件加入目标（`$<$<PLATFORM_ID:Windows>:icon.rc>`） |
-| 应用图标其它形态 | Windows 运行时 `QIcon(":/QueMusic/resources/icon.ico")`（`main.cpp:144`，必须 `:/` 前缀）；`resources/icon.ico` 是 16→256 多尺寸（`packaging/make-icons.py ico` 生成）；macOS 由 CI 先用 `packaging/make-icons.py macos` 合成 824/1024 画布，再 `sips`+`iconutil` 生成 `resources/app/icon.icns`；Linux 装 `resources/icons/{16..512}.png` 整套 hicolor |
+| `icon.rc` | 由根目录模板 `icon.rc.in` 经 `configure_file(... @ONLY)` 生成到构建目录：`IDI_ICON1 ICON "resources/icon.ico"` + `VS_VERSION_INFO`（FileVersion/ProductVersion 由 `project(VERSION)` 注入，形如 `0,8,1,0` / `0.8.1.0`，CompanyName `QueMusic Contributors`，Translation `0x0804,1200`）；仅在 Windows 作为源文件加入目标（`$<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_BINARY_DIR}/icon.rc>`），CMake 另注入 `QUEMUSIC_VERSION` 宏供 `main.cpp` 的 `setApplicationVersion` 使用 |
+| 应用图标其它形态 | Windows 运行时 `QIcon(":/QueMusic/resources/icon.ico")`（必须 `:/` 前缀）；`resources/icon.ico` 是 16→256 多尺寸（`packaging/make-icons.py ico` 生成）；macOS 的 `resources/app/icon.icns` 已入库（modern 全出血样式，`make-icons.py icns` 生成；CI 每次重新生成并 `check` 防脱节；macOS 26+ 系统自动裁 squircle，≤15 运行时用 legacy 画布兜底，见 main.cpp）；Linux 装 `resources/icons/{16..512}.png` 整套 hicolor |
 | Windows SMTC 身份 | `main.cpp:31-109`：`SetCurrentProcessExplicitAppUserModelID("BroNekoX.QueMusic")`、写 `HKCU\Software\Classes\AppUserModelId\BroNekoX.QueMusic` 的 `DisplayName`/`IconUri`、在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\QueMusic.lnk` 写 `PKEY_AppUserModel_ID` |
 | `.gitignore` 相关 | 忽略 `build*/`、`cmake-build-*/`、`out/`、`ThirdParty/*/build/`、`AppDir/`、`squashfs-root/`、`fcitx5-qt/`、`*.exe/*.dll/*.so/*.dylib/*.lib/*.a/*.obj/*.o`、`.qmlc/*.qmlc/*.jsc`、`*.log/temp/logs`、`.idea/.vscode/.qtcreator/*.user`。**`ffmpeg/` 并未整体忽略**：为让 include/lib 与许可证入库，另有否定规则 `!ffmpeg/lib/*.dll.a`（必须排在 `*.a` 之后）；运行库 dll 不再入库。`packaging/tools/`（linuxdeploy AppImage 下载目录）**未列入** `.gitignore`（未确认是否有意） |
 | `.gitattributes` | `* text=auto eol=lf`；`*.cpp/*.h/*.hpp` 用 `diff=cpp`；`*.qml/*.mjs/*.js`、`CMakeLists.txt/*.cmake` 标记为 text；`*.png/*.jpg/*.jpeg/*.ico/*.ttf/*.svg/*.gif/*.qsb` 标记 binary |

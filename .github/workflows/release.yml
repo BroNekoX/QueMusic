@@ -1,18 +1,18 @@
 name: Release（一键打包并发 Release）
 
 # 一次点击：Linux x86_64 AppImage + Linux arm64 AppImage + macOS DMG
-# + Linux tar 便携包（依赖系统 Qt）四份产物全部构建，
+# + Linux tar 便携包（依赖系统 Qt）+ Windows 安装包五份产物全部构建，
 # 跑完后统一挂到指定 tag 的 Release 上。
 #
 # 用法：
 #   Actions → 左侧选 “Release（一键打包并发 Release）” → Run workflow
-#   填 tag（如 v0.6.0），draft 保持勾选 → 跑完去 Releases 编辑那个草稿：
-#   补 Windows 包、写描述，最后 Publish。
+#   填 tag（如 v0.8.1），draft 保持勾选 → 跑完去 Releases 编辑那个草稿：
+#   写描述，最后 Publish。
 #
 # 说明：
-#   * 三个平台是「复用」各自的 build-*.yml，构建逻辑只有一份，改一处三处生效；
-#   * Windows 不在本流程里（本地构建后手动传即可）；
-#   * 请在分支（main）上手动触发本流程，不要在 tag 上触发——否则三个子流程
+#   * 四个平台是「复用」各自的 build-*.yml，构建逻辑只有一份，改一处处处生效；
+#   * Windows 已纳入本流程（复用 build-windows.yml，版本号从 CMakeLists.txt 注入）；
+#   * 请在分支（main）上手动触发本流程，不要在 tag 上触发——否则各子流程
 #     自身的「挂到 Release」步骤也会跑，和本流程抢同一个 Release。
 
 on:
@@ -34,7 +34,7 @@ on:
         required: false
         default: 'https://gh-proxy.com'
       draft:
-        description: '建为草稿（推荐：先补 Windows 包与描述，再手动发布）'
+        description: '建为草稿（推荐：先补充描述，再手动发布）'
         type: boolean
         default: true
       prerelease:
@@ -50,7 +50,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # ── 三个平台，各自复用现有打包流程 ────────────────────────────────
+  # ── 四个平台，各自复用现有打包流程 ────────────────────────────────
   linux-x86:
     name: Linux x86_64 AppImage
     uses: ./.github/workflows/build-linux.yml
@@ -74,17 +74,24 @@ jobs:
     uses: ./.github/workflows/build-linux-tar.yml
     secrets: inherit
 
+  # Windows 安装包也已纳入：build-windows.yml 会从 CMakeLists.txt 提取版本
+  # 并注入 Inno Setup，产物 artifact 名固定为 QueMusic-windows
+  windows:
+    name: Windows 安装包（MinGW + Inno Setup）
+    uses: ./.github/workflows/build-windows.yml
+    secrets: inherit
+
   # ── 汇总产物，建/更新 Release ─────────────────────────────────────
   publish:
     name: 汇总产物挂到 Release
-    needs: [linux-x86, linux-arm64, macos, linux-tar]
+    needs: [linux-x86, linux-arm64, macos, linux-tar, windows]
     runs-on: ubuntu-24.04
     steps:
       # gh 要靠本地 .git 才能推断仓库与 tag（缺失即报 fatal: not a git repository）
       - name: 检出仓库
         uses: actions/checkout@v4
 
-      - name: 下载三个平台的产物
+      - name: 下载四个平台的产物
         uses: actions/download-artifact@v4
         with:
           path: dist
@@ -107,10 +114,10 @@ jobs:
           set -euo pipefail
           : "${TAG:?必须给 tag}"
 
-          # 只挑真正要发布的文件（AppImage / dmg / tar 包），避免把中间产物也传上去
+          # 只挑真正要发布的文件（AppImage / dmg / tar 包 / Windows 安装包），避免把中间产物也传上去
           mapfile -t FILES < <(find dist -type f \
-            \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.tar.gz' \) | sort)
-          [ "${#FILES[@]}" -gt 0 ] || { echo "::error::没拿到任何产物，检查三个平台是否都构建成功"; exit 1; }
+            \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.exe' \) | sort)
+          [ "${#FILES[@]}" -gt 0 ] || { echo "::error::没拿到任何产物，检查四个平台是否都构建成功"; exit 1; }
           echo "将上传以下文件："
           printf '  %s\n' "${FILES[@]}"
 

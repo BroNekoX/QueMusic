@@ -1,7 +1,24 @@
+# Windows (MinGW) 打包：
+#   * 触发方式：手动（workflow_dispatch）/ 推送 v* tag / 被 release.yml 以 workflow_call 复用；
+#   * 版本号唯一来源是根目录 CMakeLists.txt 的 project(QueMusic VERSION x.y.z ...) 行，
+#     打包前由「提取版本号」步骤写入 APP_VERSION，再以 /DMyAppVersion 注入 Inno Setup，
+#     因此安装包文件名（QueMusic-<版本>-win64-setup.exe）始终跟随真实版本，不会漂移；
+#   * 产物：artifact 名固定为 QueMusic-windows（release.yml 按此名收集），
+#     内含 build/bin/QueMusic.exe 与 dist/*.exe 安装包。
 name: Build Windows (MinGW)
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  # 给「一键发布」流程（release.yml）复用；签名相关的 Secret 由调用方 inherit 传入
+  workflow_call:
+    secrets:
+      WINDOWS_PFX_BASE64:
+        required: false
+      WINDOWS_PFX_PASSWORD:
+        required: false
 
 jobs:
   build-windows:
@@ -67,12 +84,29 @@ jobs:
         shell: pwsh
         run: choco install innosetup --no-progress -y
 
+      # 版本号只认 CMakeLists.txt 的 project(VERSION)，与可执行文件里编译出的版本
+      # 同一来源；提取失败直接 throw，绝不带着空版本去打包。
+      - name: 提取版本号
+        shell: pwsh
+        run: |
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -match 'project\s*\(\s*QueMusic\s+VERSION\s+(\d+\.\d+\.\d+)') {
+            $version = $Matches[1]
+            echo "APP_VERSION=$version" | Out-File -Append $env:GITHUB_ENV
+            Write-Host "提取到版本号: $version"
+          } else {
+            throw "无法从 CMakeLists.txt 提取版本号（未匹配到 project(QueMusic VERSION x.y.z ...)）"
+          }
+
       - name: Build installer
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) {
+            throw "APP_VERSION 为空：版本号提取失败，拒绝打包（否则会产出旧版本号的安装包）"
+          }
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           $buildBin = Join-Path (Get-Location).Path 'build\bin'
-          & $iscc "/DBuildDir=$buildBin" 'packaging\windows\QueMusic.iss'
+          & $iscc "/DBuildDir=$buildBin" "/DMyAppVersion=$env:APP_VERSION" 'packaging\windows\QueMusic.iss'
           if ($LASTEXITCODE -ne 0) { throw "ISCC 失败（$LASTEXITCODE）" }
           Get-ChildItem dist\*.exe | Select-Object Name, Length
 

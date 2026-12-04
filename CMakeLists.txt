@@ -39,12 +39,23 @@ add_subdirectory(cmake)
 add_subdirectory(cpp/lyricpvcore)
 
 set(CMAKE_BUILD_RPATH_USE_ORIGIN TRUE)
+
+# Windows 资源文件由模板生成，版本号单一来源是 project(VERSION)；
+# 无条件生成（macOS/Linux 也产出，便于本地核对），仅 Windows 把它编进目标
+configure_file(icon.rc.in "${CMAKE_CURRENT_BINARY_DIR}/icon.rc" @ONLY)
+
 qt_add_executable(${PROJECT_NAME}
     main.cpp
-    $<$<PLATFORM_ID:Windows>:icon.rc>
+    $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_BINARY_DIR}/icon.rc>
 )
 
+# 应用内关于页版本号单一来源：由 CMake 注入，避免手写版本号漂移
+target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_VERSION="${PROJECT_VERSION}")
+
 target_include_directories(${PROJECT_NAME} PRIVATE
+    # 生成的 icon.rc 在二进制目录，其 ICON 行仍按相对路径引用源目录的 resources/icon.ico，
+    # 把源目录加进搜索路径让 RC 编译器（rc.exe / windres）能找到
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/desktopwidgets

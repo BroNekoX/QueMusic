@@ -92,7 +92,8 @@ static void applyCoreMetadata(QCoreApplication &application)
     application.setOrganizationName(QStringLiteral("BroNekoX"));
     application.setOrganizationDomain(QStringLiteral("com.bronekox.quemusic"));
     application.setApplicationName(QStringLiteral("QueMusic"));
-    application.setApplicationVersion(QStringLiteral("0.8.1"));
+    // 版本号由 CMake 注入（QUEMUSIC_VERSION 宏，来源于 CMakeLists 的 project VERSION），不再手写
+    application.setApplicationVersion(QStringLiteral(QUEMUSIC_VERSION));
 }
 
 static void setupApplicationMetadata(QApplication &application)
