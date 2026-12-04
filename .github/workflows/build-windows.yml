@@ -105,6 +105,29 @@ jobs:
           }
           echo "QT_PREFIX=$prefix" | Out-File -Append $env:GITHUB_ENV
 
+      # llvm-mingw 工具链不附带 zlib（GCC MinGW 的 sysroot 自带 libz.a，本地则是靠
+      # Qt Tools 里另装的 GCC 套件被 cmake/external/zlib.cmake 的兜底 glob 找到）。
+      # CI 干净环境两者都没有，这里用同一套 clang 现编一份静态 zlib 装到固定前缀，
+      # Configure 以 -DZLIB_ROOT 指给它——zlib.cmake 的分级查找第一步就命中。
+      - name: Build zlib
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git zlib-src
+          if ($LASTEXITCODE -ne 0) { throw "clone zlib 失败" }
+          cmake -S zlib-src -B zlib-build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE/zlib-install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build zlib-build
+          if ($LASTEXITCODE -ne 0) { throw "zlib 构建失败" }
+          cmake --install zlib-build
+          if ($LASTEXITCODE -ne 0) { throw "zlib 安装失败" }
+          echo "ZLIB_ROOT=$env:GITHUB_WORKSPACE/zlib-install" | Out-File -Append $env:GITHUB_ENV
+          Get-ChildItem "$env:GITHUB_WORKSPACE/zlib-install" -Recurse -File |
+            Select-Object -ExpandProperty FullName
+
       - name: Sync FFmpeg import libs (if needed)
         shell: pwsh
         run: |
@@ -128,7 +151,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_COMPILER=clang `
             -DCMAKE_CXX_COMPILER=clang++ `
-            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX"
+            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX" `
+            -DZLIB_ROOT="$env:GITHUB_WORKSPACE/zlib-install" `
+            -DZLIB_USE_STATIC_LIBS=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
