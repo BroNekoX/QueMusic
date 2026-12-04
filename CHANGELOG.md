@@ -5,6 +5,22 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.0] - 2026-12-04
+
+### ✨ 新增
+- Windows 打包正式接入 GitHub Actions 发布（tag 触发，四平台一起出包），版本号全链路单一来源
+- 图标资源校验门禁进入 CI，托盘 template 图标纳入校验
+
+### 🔧 修复
+- macOS 关闭窗口后 UI 进程偶发残留，导致 Dock 图标滞留与重复图标的问题
+
+### 🎨 优化
+- macOS 应用图标规范化：26+ 新样式（系统自动裁切）、菜单栏托盘改单色模板自适应深浅色、DMG 安装盘规范布局（Applications 软链 / 卷标图标 / 图标定位）
+
+### 🧩 依赖
+- 构建基线升级：Qt 6.12.1 与 FFmpeg 9.0.2
+
+
 ## [0.1.0] - 2026-08-01
 
 ### ✨ 新增
