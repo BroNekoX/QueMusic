@@ -83,6 +83,7 @@ private:
     double m_lastPtsMs = 0.0;
     double m_skipUntilMs = 0.0;
     bool m_eof = false;
+    int m_error = 0;   // 最近一次解码/读流错误码；readFrames() 用它区分自然 EOF 与中断
     std::atomic<bool> m_abort{false};
     Meta m_meta;
 };

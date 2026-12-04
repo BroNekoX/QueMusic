@@ -18,6 +18,7 @@ public:
     void push(const float *in, int frames);
     int pull(float *out, int frames);
     int guardFrames() const;
+    int guardFramesFor(double speed) const;
 
 private:
     void grind();

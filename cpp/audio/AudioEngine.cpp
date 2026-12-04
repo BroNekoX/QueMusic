@@ -458,12 +458,24 @@ bool AudioEngine::setupSink()
             m_local->sink = nullptr;
         }
 
+        bool parked = true;
         if (m_local->decodeThreadRunning.load(std::memory_order_acquire)) {
             for (int i = 0; i < 200
                             && !m_local->decodeParked.load(std::memory_order_acquire)
                             && !m_local->quit.load(std::memory_order_relaxed); ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            parked = m_local->decodeParked.load(std::memory_order_acquire);
+            if (!parked && !m_local->quit.load(std::memory_order_relaxed)) {
+                // 常规等待取不到才打断：解码线程可能阻塞在 readFrames()/open() 里
+                m_local->decoder.abort();
+                for (int i = 0; i < 500
+                                && !m_local->decodeParked.load(std::memory_order_acquire)
+                                && !m_local->quit.load(std::memory_order_relaxed); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                parked = m_local->decodeParked.load(std::memory_order_acquire);
+            }
         }
+        m_local->decoder.clearAbort();
         m_local->decodeActive.store(false, std::memory_order_relaxed);
 
         m_local->format = format;
@@ -471,8 +483,13 @@ bool AudioEngine::setupSink()
         m_local->stretch.prepare(channels, rate);
         m_local->stretchIn.resize(size_t(kMaxStretchInputFrames) * size_t(qMax(1, channels)));
         m_local->scratch.resize(size_t(kMaxChunkFrames) * size_t(qMax(1, channels)));
-        for (auto &ring : m_local->rings)
-            ring.configure(kRingSeconds * rate, channels);
+        if (parked) {
+            for (auto &ring : m_local->rings)
+                ring.configure(kRingSeconds * rate, channels);
+        } else {
+            // 解码线程未确认停下：宁可不重建环形缓冲，也不能让写者读到正在换的缓冲
+            qWarning() << "[audio] 解码线程未停下，跳过环形缓冲重建";
+        }
 
         m_local->ringGen.store(0, std::memory_order_relaxed);
         m_local->ringBaseMs.store(0.0, std::memory_order_relaxed);
@@ -1602,6 +1619,12 @@ void AudioEngine::decodeLoop()
             m_local->opening.store(false, std::memory_order_release);
             const bool autoSwitch = m_local->autoSwitchPending.exchange(false, std::memory_order_acq_rel);
             if (!ok) {
+                if (m_local->audioFrozen.load(std::memory_order_acquire)) {
+                    // 这次失败是冻结/重建输出期间的打断造成的：解冻后用同一请求重试，
+                    // 不要当成播放错误
+                    m_local->openRequest.store(true, std::memory_order_relaxed);
+                    continue;
+                }
                 m_local->decodeActive.store(false, std::memory_order_relaxed);
                 if (autoSwitch)
                     m_local->drained.store(true, std::memory_order_relaxed);
@@ -1668,6 +1691,17 @@ void AudioEngine::decodeLoop()
                 m_local->decodeEof.store(false, std::memory_order_relaxed);
                 m_local->drained.store(false, std::memory_order_relaxed);
             }
+        } else if (read < 0) {
+            // 解码/读流错误（自然 EOF 不会返回负值）：停住本源解码，
+            // epoch 校验防止切歌后的过期报错，交给 UI 决定自动跳过
+            m_local->decodeEof.store(true, std::memory_order_relaxed);
+            m_local->decodeActive.store(false, std::memory_order_relaxed);
+            const int epoch = m_local->sourceEpoch.load(std::memory_order_acquire);
+            postToSelf([this, epoch] {
+                if (m_local && epoch == m_local->sourceEpoch.load(std::memory_order_acquire))
+                    emitError(3, tr("音频解码中断"));
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         } else if (m_local->decoder.isOpen()) {
             m_local->decodeEof.store(true, std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

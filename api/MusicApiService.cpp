@@ -277,6 +277,9 @@ MusicApiService::~MusicApiService()
 {
     if (s_instance == this)
         s_instance = nullptr;
+    // 两者持有模型指针，必须先于模型成员析构
+    m_router.reset();
+    m_playback.reset();
 }
 
 void MusicApiService::setAccountManager(AccountManager *am)
