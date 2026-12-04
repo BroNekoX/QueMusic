@@ -26,9 +26,12 @@ public:
 
     int available() const
     {
-        // 游标单调递增不回头，相减恒非负；长播下差值才可能超过 int，故夹到上限
-        const quint64 d = m_tail.load(std::memory_order_acquire) - m_head.load(std::memory_order_acquire);
-        return d > quint64(INT_MAX) ? INT_MAX : int(d);
+        const quint64 t = m_tail.load(std::memory_order_acquire);
+        const quint64 h = m_head.load(std::memory_order_acquire);
+        if (t <= h)
+            return 0;
+        const quint64 d = t - h;
+        return d > quint64(m_capacity) ? m_capacity : int(d);
     }
 
     int space() const
@@ -39,8 +42,8 @@ public:
 
     void clear()
     {
-        m_head.store(0, std::memory_order_relaxed);
-        m_tail.store(0, std::memory_order_relaxed);
+        // 只丢弃已写内容，游标保持单调：写者若复位会让进行中的 read() 下溢
+        m_head.store(m_tail.load(std::memory_order_acquire), std::memory_order_release);
     }
 
     int write(const float *src, int count)

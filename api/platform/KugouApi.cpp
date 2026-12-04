@@ -244,7 +244,10 @@ public:
             out.prepend(QString::number(rem).rightJustified(9, QLatin1Char('0')));
         }
         QString s = out;
-        s.remove(QRegularExpression("^0+(?=\\d)"));
+        int first = 0;
+        while (first + 1 < s.size() && s.at(first) == QLatin1Char('0'))
+            ++first;
+        s.remove(0, first);
         return s.isEmpty() ? "0" : s;
     }
 

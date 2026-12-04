@@ -39,8 +39,14 @@ bool safeRelPath(const QString &name)
     return true;
 }
 
+// zip 头部声明的大小不可信，先设上限再分配
+constexpr qint64 kMaxEntryBytes = 16LL * 1024 * 1024;
+constexpr qint64 kMaxTotalBytes = 128LL * 1024 * 1024;
+
 QByteArray inflateRaw(const QByteArray &in, int expected)
 {
+    if (expected < 0 || qint64(expected) > kMaxEntryBytes)
+        return {};
     QByteArray out(qMax(expected, 1), Qt::Uninitialized);
     z_stream zs{};
     if (inflateInit2(&zs, -MAX_WBITS) != Z_OK)
@@ -88,6 +94,7 @@ bool ZipReader::extract(const QByteArray &zip, const QString &destDir, QString *
     if (!root.mkpath(QStringLiteral(".")))
         return fail(QStringLiteral("无法创建解压目录"));
 
+    qint64 totalBytes = 0;
     for (int n = 0; n < count; ++n) {
         if (u32(zip, pos) != 0x02014b50)
             return fail(QStringLiteral("zip 中央目录损坏"));
@@ -107,6 +114,13 @@ bool ZipReader::extract(const QByteArray &zip, const QString &destDir, QString *
         pos += 46 + nameLen + extraLen + commentLen;
         if (!safeRelPath(name))
             return fail(QStringLiteral("zip 含非法路径: %1").arg(name));
+
+        const qint64 entryBytes = method == 0 ? qint64(compSize) : qint64(rawSize);
+        if (entryBytes > kMaxEntryBytes)
+            return fail(QStringLiteral("zip 条目过大: %1").arg(name));
+        totalBytes += entryBytes;
+        if (totalBytes > kMaxTotalBytes)
+            return fail(QStringLiteral("zip 解压总量过大"));
 
         const QString target = root.absoluteFilePath(name);
         if (name.endsWith(QLatin1Char('/'))) {

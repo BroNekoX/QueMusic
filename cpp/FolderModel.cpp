@@ -357,7 +357,7 @@ QHash<int, QByteArray> SongModel::roleNames() const
         {FolderIdRole,    "folderId"},
         {NameRole,        "name"},
         {PathRole,        "path"},
-        {SingerRole,      "singer"},
+        {SingerRole,      "artist"},
         {DurationRole,    "duration"},
         {TagTitleRole,    "tagTitle"},
         {TagArtistRole,   "tagArtist"},
@@ -375,7 +375,7 @@ QVariantMap SongModel::get(int index) const
         {QStringLiteral("folderId"), item.folderId},
         {QStringLiteral("name"), item.name},
         {QStringLiteral("path"), item.path},
-        {QStringLiteral("singer"), item.singer},
+        {QStringLiteral("artist"), item.singer},
         {QStringLiteral("duration"), item.duration},
         {QStringLiteral("tagTitle"), item.tagTitle},
         {QStringLiteral("tagArtist"), item.tagArtist},
@@ -536,6 +536,8 @@ void SongModel::enrichBatch()
         QStringList artists;
         QStringList covers;
         QList<int> durations;
+        int firstRow = -1;
+        int lastRow = -1;
         for (const EnrichResult &result : watcher->result()) {
             if (result.row < 0 || result.row >= m_items.size())
                 continue;
@@ -546,7 +548,9 @@ void SongModel::enrichBatch()
             if (result.duration > 0)
                 item.duration = result.duration;
             item.tagged = !result.failed;
-            emit dataChanged(index(result.row), index(result.row), roles);
+            if (firstRow < 0)
+                firstRow = result.row;
+            lastRow = result.row;
             if (result.failed)   // 本次没读到就别写库，下次打开列表还能再试
                 continue;
             ids.append(item.id);
@@ -555,6 +559,9 @@ void SongModel::enrichBatch()
             covers.append(result.coverUrl);
             durations.append(result.duration);
         }
+        // 一批只发一次范围通知：逐行发会让视图把每一行都重新取一遍
+        if (firstRow >= 0)
+            emit dataChanged(index(firstRow), index(lastRow), roles);
         persistTags(ids, titles, artists, covers, durations);
         enrichBatch();
     });
@@ -622,7 +629,7 @@ void SongModel::addSongs(int folderId, const QVariantList &songs)
             query.bindValue(QStringLiteral(":folder"), folderId);
             query.bindValue(QStringLiteral(":name"), name);
             query.bindValue(QStringLiteral(":path"), path);
-            query.bindValue(QStringLiteral(":singer"), song.value(QStringLiteral("singer")).toString());
+            query.bindValue(QStringLiteral(":singer"), song.value(QStringLiteral("artist")).toString());
             if (query.exec()) {
                 if (query.numRowsAffected() > 0)
                     ++added;

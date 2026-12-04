@@ -51,11 +51,25 @@ private:
         QString file;
         QJSEngine *js = nullptr;
     };
+    struct PendingCall
+    {
+        int source = -1;
+        QString action;
+        QVariantMap args;
+    };
+
     Entry *find(int id) const;
     QNetworkAccessManager *network();
+    void reloadNow(const QString &dir);
+    void callNow(int source, const QString &action, const QVariantMap &args);
+    void drain();
 
     QList<Entry *> m_entries;
     QNetworkAccessManager *m_nam = nullptr;
+    QList<PendingCall> m_pending;
+    bool m_inCall = false;
+    bool m_reloadPending = false;
+    QString m_reloadDir;
 };
 
 class ScriptSourceHost : public MusicSource

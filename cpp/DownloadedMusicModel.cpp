@@ -144,6 +144,12 @@ QVariantMap DownloadedMusicModel::get(int row) const
 // 目录枚举与逐文件读 .json 放到线程池，避免阻塞界面
 void DownloadedMusicModel::reload()
 {
+    // 同一时刻只跑一次扫描：删除多个文件不该触发同样多次全目录枚举
+    if (m_scanRunning) {
+        m_rescanPending = true;
+        return;
+    }
+    m_scanRunning = true;
     const QString downloadDir = m_downloadDir;
     const quint64 generation = ++m_generation;
 
@@ -151,11 +157,26 @@ void DownloadedMusicModel::reload()
     connect(watcher, &QFutureWatcher<QVector<DownloadedItem>>::finished, this,
             [this, watcher, generation] {
         watcher->deleteLater();
-        if (generation != m_generation)
-            return;
-        applyItems(watcher->result());
+        m_scanRunning = false;
+        if (generation == m_generation)
+            applyItems(watcher->result());
+        if (m_rescanPending) {
+            m_rescanPending = false;
+            reload();
+        }
     });
     watcher->setFuture(QtConcurrent::run([downloadDir] { return scanDownloads(downloadDir); }));
+}
+
+void DownloadedMusicModel::scheduleReload()
+{
+    if (m_reloadScheduled)
+        return;
+    m_reloadScheduled = true;
+    QMetaObject::invokeMethod(this, [this] {
+        m_reloadScheduled = false;
+        reload();
+    }, Qt::QueuedConnection);
 }
 
 void DownloadedMusicModel::removeFile(const QString &fileUrl)
@@ -167,7 +188,7 @@ void DownloadedMusicModel::removeFile(const QString &fileUrl)
     auto *watcher = new QFutureWatcher<void>(this);
     connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher] {
         watcher->deleteLater();
-        reload();
+        scheduleReload();
     });
     watcher->setFuture(QtConcurrent::run([path] {
         if (!QFile::moveToTrash(path) && !QFile::remove(path))
@@ -188,7 +209,7 @@ void DownloadedMusicModel::syncSidecar(const QString &fileUrl)
     auto *watcher = new QFutureWatcher<void>(this);
     connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher] {
         watcher->deleteLater();
-        reload();
+        scheduleReload();
     });
     watcher->setFuture(QtConcurrent::run([path] {
         const QFileInfo fi(path);
@@ -215,6 +236,24 @@ void DownloadedMusicModel::syncSidecar(const QString &fileUrl)
 
 void DownloadedMusicModel::applyItems(const QVector<DownloadedItem> &items)
 {
+    // 行集合没变时只发 dataChanged：整表 reset 会重建所有 delegate
+    if (items.size() == m_items.size()) {
+        bool sameOrder = true;
+        for (int i = 0; i < items.size(); ++i) {
+            if (items.at(i).fileUrl != m_items.at(i).fileUrl) {
+                sameOrder = false;
+                break;
+            }
+        }
+        if (sameOrder) {
+            m_items = items;
+            if (!items.isEmpty())
+                emit dataChanged(index(0), index(int(items.size()) - 1));
+            emit countChanged();
+            return;
+        }
+    }
+
     beginResetModel();
     m_items = items;
     endResetModel();

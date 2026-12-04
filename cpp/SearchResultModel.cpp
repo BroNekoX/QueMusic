@@ -18,12 +18,12 @@ QByteArray SearchResultModel::roleName(int role)
     case FileModifiedRole: return "fileModified";
     case TitleRole:        return "title";
     case ArtistRole:       return "artist";
-    case CoverUrlRole:     return "coverUrl";
+    case CoverUrlRole:     return "cover";
     case SongIdRole:       return "songId";
     case FolderIdRole:     return "folderId";
     case NameRole:         return "name";
     case PathRole:         return "path";
-    case SingerRole:       return "singer";
+    case SingerRole:       return "artist";
     case DurationRole:     return "duration";
     case TagTitleRole:     return "tagTitle";
     case TagArtistRole:    return "tagArtist";
@@ -68,8 +68,12 @@ QVariant SearchResultModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> SearchResultModel::roleNames() const
 {
     QHash<int, QByteArray> names;
-    for (int role : m_roles)
-        names.insert(role, roleName(role));
+    for (int role : m_roles) {
+        // 没有名字的 role 不能对外宣告，否则 QML 拿到的绑定永远是 undefined
+        const QByteArray name = roleName(role);
+        if (!name.isEmpty())
+            names.insert(role, name);
+    }
     return names;
 }
 
@@ -86,10 +90,10 @@ QVariantMap SearchResultModel::getRow(int index) const
     map.insert(QStringLiteral("fileModified"), r.modified);
     map.insert(QStringLiteral("title"), r.title);
     map.insert(QStringLiteral("artist"), r.artist);
-    map.insert(QStringLiteral("coverUrl"), r.coverUrl);
+    map.insert(QStringLiteral("cover"), r.coverUrl);
     map.insert(QStringLiteral("songId"), r.songId);
     map.insert(QStringLiteral("folderId"), r.folderId);
-    map.insert(QStringLiteral("singer"), r.singer);
+    map.insert(QStringLiteral("artist"), r.singer);
     map.insert(QStringLiteral("duration"), r.duration);
     map.insert(QStringLiteral("tagTitle"), r.tagTitle);
     map.insert(QStringLiteral("tagArtist"), r.tagArtist);

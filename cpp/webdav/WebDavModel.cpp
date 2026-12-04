@@ -93,7 +93,7 @@ QHash<int, QByteArray> WebDavModel::roleNames() const
         { ModifiedRole, "fileModified" },
         { TitleRole, "title" },
         { ArtistRole, "artist" },
-        { CoverUrlRole, "coverUrl" },
+        { CoverUrlRole, "cover" },
         { IsDirRole, "isDir" },
         { LocalCoverRole, "localCover" }
     };
@@ -232,6 +232,13 @@ void WebDavModel::apply(const QList<WebDavClient::Entry> &entries, const QString
         m_error = error;
         emit errorChanged();
         emit listingFailed(error);
+        // 目录没取到就清空：否则视图仍显示上一个目录，点进去会跑到别处
+        beginResetModel();
+        m_entries.clear();
+        m_titles.clear();
+        m_artists.clear();
+        m_sidecars.clear();
+        endResetModel();
         setBusy(false);
         return;
     }

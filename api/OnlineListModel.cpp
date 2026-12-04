@@ -23,6 +23,7 @@ const char *const kSeedColumns[] = {
 OnlineListModel::OnlineListModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    m_rowOffsets.append(0);   // 行数恒等于 offsets.size() - 1
     m_columns.reserve(int(std::size(kSeedColumns)) + 8);
     for (const char *column : kSeedColumns)
         columnFor(QString::fromLatin1(column));
@@ -30,14 +31,18 @@ OnlineListModel::OnlineListModel(QObject *parent)
 
 int OnlineListModel::rowCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : int(m_rows.size());
+    return parent.isValid() ? 0 : qMax(0, int(m_rowOffsets.size()) - 1);
 }
 
 QVariant OnlineListModel::data(const QModelIndex &index, int role) const
 {
-    const int column = role - int(Qt::UserRole), row = index.row();
-    const bool valid = index.isValid() && column >= 0 && column < m_columns.size() && row >= 0 && row < m_rows.size();
-    return valid ? m_rows.at(row).at(column) : QVariant();
+    const int column = role - int(Qt::UserRole);
+    const int row = index.row();
+    if (!index.isValid() || column < 0 || row < 0 || row + 1 >= int(m_rowOffsets.size()))
+        return QVariant();
+    const int begin = m_rowOffsets.at(row);
+    return column < (m_rowOffsets.at(row + 1) - begin) ? m_cells.at(begin + column)
+                                                       : QVariant();
 }
 
 QHash<int, QByteArray> OnlineListModel::roleNames() const
@@ -59,9 +64,7 @@ int OnlineListModel::columnFor(const QString &name)
     m_columns.append(name);
     m_columnIndex.insert(name, column);
     m_roleNames.insert(int(Qt::UserRole) + column, name.toLatin1());
-
-    for (QVector<QVariant> &row : m_rows)
-        row.append(QVariant());
+    // 不回填历史行：data() 对短行直接返回空值，避免新增字段时 O(rows) 停顿
     return column;
 }
 
@@ -73,35 +76,29 @@ void OnlineListModel::ensureColumns(const QVector<QVariantMap> &items)
                 columnFor(it.key());
 }
 
-QVector<QVariant> OnlineListModel::rowValues(const QVariantMap &item) const
-{
-    QVector<QVariant> row(m_columns.size());
-    for (auto it = item.constBegin(); it != item.constEnd(); ++it) {
-        const auto column = m_columnIndex.constFind(it.key());
-        if (column != m_columnIndex.constEnd())
-            row[column.value()] = it.value();
-    }
-    return row;
-}
-
 QVariantMap OnlineListModel::get(int index) const
 {
-    if (index < 0 || index >= m_rows.size()) return {};
+    if (index < 0 || index + 1 >= int(m_rowOffsets.size()))
+        return {};
 
-    const QVector<QVariant> &row = m_rows.at(index);
+    const int begin = m_rowOffsets.at(index);
+    const int end = m_rowOffsets.at(index + 1);
     QVariantMap item;
-    for (int column = 0; column < row.size(); ++column) {
-        if (row.at(column).isValid())
-            item.insert(m_columns.at(column), row.at(column));
+    for (int cell = begin; cell < end; ++cell) {
+        const QVariant &value = m_cells.at(cell);
+        if (value.isValid())
+            item.insert(m_columns.at(cell - begin), value);
     }
     return item;
 }
 
 void OnlineListModel::clear()
 {
-    if (m_rows.isEmpty()) return;
+    if (rowCount() == 0) return;
     beginResetModel();
-    m_rows.clear();
+    m_cells.clear();
+    m_rowOffsets.clear();
+    m_rowOffsets.append(0);
     endResetModel();
     emit countChanged();
 }
@@ -128,22 +125,45 @@ void OnlineListModel::appendItems(const QVariantList &items)
 
     ensureColumns(maps);
 
-    const int start = int(m_rows.size());
+    const int width = int(m_columns.size());
+    const int start = rowCount();
+    QVector<QVariant> row(width);
+
     beginInsertRows(QModelIndex(), start, start + int(maps.size()) - 1);
-    m_rows.reserve(m_rows.size() + maps.size());
-    for (const QVariantMap &item : std::as_const(maps))
-        m_rows.append(rowValues(item));
+    for (const QVariantMap &item : std::as_const(maps)) {
+        row.fill(QVariant());
+        for (auto it = item.constBegin(); it != item.constEnd(); ++it) {
+            const int column = m_columnIndex.value(it.key(), -1);
+            if (column >= 0 && column < width)
+                row[column] = it.value();
+        }
+        int used = width;
+        while (used > 0 && !row.at(used - 1).isValid())
+            --used;
+
+        for (int cell = 0; cell < used; ++cell)
+            m_cells.append(row.at(cell));
+        m_rowOffsets.append(int(m_cells.size()));
+    }
     endInsertRows();
     emit countChanged();
 }
 
 void OnlineListModel::remove(int index, int count)
 {
-    if (count <= 0 || index < 0 || index >= m_rows.size())
+    const int rows = rowCount();
+    if (count <= 0 || index < 0 || index >= rows)
         return;
-    const int end = std::min(index + count, int(m_rows.size())) - 1;
-    beginRemoveRows(QModelIndex(), index, end);
-    m_rows.remove(index, end - index + 1);
+
+    const int last = std::min(index + count, rows);
+    const int cellBegin = m_rowOffsets.at(index);
+    const int cellCount = m_rowOffsets.at(last) - cellBegin;
+
+    beginRemoveRows(QModelIndex(), index, last - 1);
+    m_cells.remove(cellBegin, cellCount);
+    m_rowOffsets.remove(index + 1, last - index);
+    for (int i = index + 1; i < int(m_rowOffsets.size()); ++i)
+        m_rowOffsets[i] -= cellCount;
     endRemoveRows();
     emit countChanged();
 }
