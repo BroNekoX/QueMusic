@@ -222,10 +222,13 @@ jobs:
         shell: pwsh
         run: |
           $files = @(Get-ChildItem build\bin\QueMusic.exe) + @(Get-ChildItem dist\*.exe -ErrorAction SilentlyContinue)
-          foreach ($f in $files) {
+          # foreach 是语句，不能直接接管道（"} | Tee-Object" 会报
+          # "An empty pipe element is not allowed"），先用变量接住输出再写 Summary
+          $lines = foreach ($f in $files) {
             $sig = Get-AuthenticodeSignature $f.FullName
             "{0}: {1}" -f $f.Name, $sig.Status
-          } | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+          $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
