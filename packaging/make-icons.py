@@ -429,7 +429,28 @@ def cmd_check(args: argparse.Namespace) -> int:
             if diff > STALE_THRESHOLD:
                 warnings.append(f"icon.icns {largest}px 与设计稿差异 {diff:.1f}")
         except (OSError, ValueError) as exc:
-            problems.append(f"resources/app/icon.icns 无法读取：{exc}")
+            msg = f"resources/app/icon.icns 无法读取：{exc}"
+            if sys.platform == "darwin":
+                problems.append(msg)
+            else:
+                # Linux CI 没有 iconutil 生成的确凿语境，个别 Pillow 解码能力
+                # 缺失（如 JP2 槽位）时降级为告警；icns 有效性由 macOS workflow 兜底
+                warnings.append(msg + "（非 macOS 平台跳过 icns 校验）")
+
+    # 托盘 template 图标：尺寸正确，且必须是纯黑 + alpha（彩图会破坏
+    # macOS 菜单栏的 template 深浅色自适应语义）
+    for name, size in (("tray-icon.png", TRAY_CANVAS), ("tray-icon@2x.png", TRAY_CANVAS * 2)):
+        png = RESOURCES / name
+        if not png.is_file():
+            problems.append(f"缺少 resources/{name}（make-icons.py tray 生成）")
+            continue
+        im = Image.open(png).convert("RGBA")
+        if im.size != (size, size):
+            problems.append(f"resources/{name} 尺寸是 {im.size[0]}×{im.size[1]}")
+            continue
+        r, g, b = im.split()[:3]
+        if any(ch.getextrema() != (0, 0) for ch in (r, g, b)):
+            problems.append(f"resources/{name} 不是纯黑 + alpha，托盘 template 会显示成彩色")
 
     for line in warnings:
         msg = f"{line}（设计稿改过了？请重跑 make-icons.py）"

@@ -48,6 +48,15 @@ jobs:
             -O "${QT_DIR}" -m qtmultimedia qtshadertools qt5compat
           echo "${QT_DIR}/${QT_VERSION}/gcc_64/bin" >> "$GITHUB_PATH"
 
+      # ── 图标资源门禁 ────────────────────────────────────────────────────
+      # 纯 Pillow 实现，Linux 可跑：校验 ico / hicolor / icns / 托盘 template
+      # 档位齐全且没落后于设计稿。与 build-macos.yml 里签名前的 check 是同一
+      # 份脚本，双端兜底（icns 有效性以 macOS 端为准，Linux 解码失败只告警）。
+      - name: 图标资源校验（make-icons check）
+        run: |
+          python3 -m pip install --break-system-packages --quiet pillow
+          python3 packaging/make-icons.py check
+
       - name: 配置
         run: |
           cmake -B build -G Ninja \
