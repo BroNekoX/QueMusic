@@ -77,7 +77,7 @@ jobs:
   # Windows 安装包也已纳入：build-windows.yml 会从 CMakeLists.txt 提取版本
   # 并注入 Inno Setup，产物 artifact 名固定为 QueMusic-windows
   windows:
-    name: Windows 安装包（MinGW + Inno Setup）
+    name: Windows 安装包（llvm-mingw + Inno Setup）
     uses: ./.github/workflows/build-windows.yml
     secrets: inherit
 
