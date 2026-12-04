@@ -114,9 +114,12 @@ jobs:
           set -euo pipefail
           : "${TAG:?必须给 tag}"
 
-          # 只挑真正要发布的文件（AppImage / dmg / tar 包 / Windows 安装包），避免把中间产物也传上去
+          # 只挑真正要发布的文件（AppImage / dmg / tar 包 / Windows 安装包），避免把中间产物也传上去。
+          # 排除裸 QueMusic.exe：QueMusic-windows artifact 里为调试保留了它，但没有随包
+          # Qt 运行库、离了安装包无法独立运行，不能上 Release（windows 子流程同理只挂 dist/*.exe）。
           mapfile -t FILES < <(find dist -type f \
-            \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.exe' \) | sort)
+            \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.exe' \) \
+            ! -name 'QueMusic.exe' | sort)
           [ "${#FILES[@]}" -gt 0 ] || { echo "::error::没拿到任何产物，检查四个平台是否都构建成功"; exit 1; }
           echo "将上传以下文件："
           printf '  %s\n' "${FILES[@]}"

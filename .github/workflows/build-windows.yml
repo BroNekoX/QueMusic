@@ -24,6 +24,9 @@ on:
       WINDOWS_PFX_PASSWORD:
         required: false
 
+permissions:
+  contents: write   # 打 tag 时挂 Release 需要（与 build-linux*.yml / build-macos.yml 一致）
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -237,3 +240,18 @@ jobs:
           path: |
             build/bin/QueMusic.exe
             dist/*.exe
+
+      # 与 build-macos.yml / build-linux*.yml 同款：推 tag 时自动挂 Release。
+      # action-gh-release 幂等——推 tag 会同时触发五个打包流程并发写同一个
+      # Release，「不存在就建、已存在就追加」都不会失败。
+      # 只挂 dist 下的安装包：裸 QueMusic.exe 没有随包 Qt 运行库，离了
+      # 安装包无法独立运行，不能上 Release（artifact 里保留它仅供调试）。
+      - name: Attach to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe
+          generate_release_notes: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
