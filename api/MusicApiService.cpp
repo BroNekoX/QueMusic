@@ -36,6 +36,7 @@
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileInfo>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QRegularExpression>
@@ -978,6 +979,21 @@ void MusicApiService::revealSourcePlugins()
 {
     if (!m_sourcesDir.isEmpty())
         QDesktopServices::openUrl(QUrl::fromLocalFile(m_sourcesDir));
+}
+
+// 注意：不能在 QML 里直接 Qt.openUrlExternally(裸路径)，QML 会把不带 scheme 的字符串
+// 按文档 base URL 解析成 qrc:/...，macOS/LaunchServices 无法识别该协议
+void MusicApiService::revealInFileManager(const QString &path)
+{
+    const QUrl url(path);
+    const QString local = url.isLocalFile() ? url.toLocalFile() : path;
+    if (local.isEmpty())
+        return;
+    const QFileInfo info(local);
+    // 文件路径打开其所在目录，目录路径直接打开
+    const QString dir = info.isDir() ? local : info.absolutePath();
+    if (!dir.isEmpty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void MusicApiService::getMusicInfoAtQuality(const QString &hash, int type, int source,
