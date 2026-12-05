@@ -96,6 +96,13 @@ public:
     set(bool, desktopLyricsOn, false) \
     set(bool, desktopMiniPlayerOn, false)
 
+// 在线音乐缓存（渐进式下载）：与上面通用项同走 optionChanged/IPC 同步，但持久化在独立 StreamCache 分组；
+// 因 setter 需要上限收敛与默认目录回退逻辑，Q_PROPERTY 由下方手写而非 QUE_MUSIC_OPTION 宏生成
+#define QUE_MUSIC_STREAM_CACHE_OPTIONS(set) \
+    set(bool, streamCacheEnabled, false) \
+    set(int, streamCacheLimitMb, 512) \
+    set(QString, streamCacheDir, QString())
+
 #define QUE_MUSIC_OPTION(TYPE, NAME, DEFAULT) \
     Q_PROPERTY(TYPE NAME READ NAME WRITE set_##NAME NOTIFY NAME##Changed FINAL) \
 public: \
@@ -116,10 +123,24 @@ private: \
     QUE_MUSIC_OPTIONS(QUE_MUSIC_OPTION)
 #undef QUE_MUSIC_OPTION
 
+// 在线音乐缓存三项：setter 实现见 Config.cpp，持久化分组路由见 persistOrForwardOption
+public:
+    Q_PROPERTY(bool streamCacheEnabled READ streamCacheEnabled WRITE set_streamCacheEnabled NOTIFY streamCacheEnabledChanged FINAL)
+    Q_PROPERTY(int streamCacheLimitMb READ streamCacheLimitMb WRITE set_streamCacheLimitMb NOTIFY streamCacheLimitMbChanged FINAL)
+    Q_PROPERTY(QString streamCacheDir READ streamCacheDir WRITE set_streamCacheDir NOTIFY streamCacheDirChanged FINAL)
+    bool streamCacheEnabled() const { return m_streamCacheEnabled; }
+    int streamCacheLimitMb() const { return m_streamCacheLimitMb; }
+    // 未自定义时回退 <configDir>/stream_cache（与 cacheUrl 的“系统默认”回退风格一致）
+    QString streamCacheDir() const;
+    void set_streamCacheEnabled(bool enabled);
+    void set_streamCacheLimitMb(int limitMb);
+    void set_streamCacheDir(const QString &dir);
+
 signals:
     void optionChanged(const QString &key, const QVariant &value);
 #define QUE_MUSIC_SIGNAL(TYPE, NAME, DEFAULT) void NAME##Changed();
     QUE_MUSIC_OPTIONS(QUE_MUSIC_SIGNAL)
+    QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_SIGNAL)
 #undef QUE_MUSIC_SIGNAL
 
 private:
@@ -128,4 +149,9 @@ private:
     void onIpcEvent(const QString &event, const QCborMap &payload);
 
     bool m_applyingRemote = false;
+
+    // 在线音乐缓存三项（QUE_MUSIC_STREAM_CACHE_OPTIONS，持久化在 StreamCache 分组）
+    bool m_streamCacheEnabled = false;
+    int m_streamCacheLimitMb = 512;
+    QString m_streamCacheDir;
 };

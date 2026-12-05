@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QQmlEngine>
 #include <QScopedValueRollback>
+#include <QStandardPaths>
 #include <QVariantList>
 
 namespace {
@@ -72,6 +73,13 @@ Config::Config(QObject *parent)
     QUE_MUSIC_OPTIONS(QUE_MUSIC_LOAD)
 #undef QUE_MUSIC_LOAD
 
+    // 在线音乐缓存三项持久化在独立 StreamCache 分组，不能与 Options 混读
+#define QUE_MUSIC_STREAM_CACHE_LOAD(TYPE, NAME, DEFAULT) m_##NAME = AppSettings::get<TYPE>(QStringLiteral("StreamCache"), #NAME, DEFAULT);
+    QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_STREAM_CACHE_LOAD)
+#undef QUE_MUSIC_STREAM_CACHE_LOAD
+    // 上限加载后同样收敛到合法区间，防御手改配置文件产生的越界值
+    m_streamCacheLimitMb = qBound(128, m_streamCacheLimitMb, 16384);
+
     // 兼容旧版 LastMedia 记录；没有 hash 就不迁移，省去无意义的读取
     if (m_lastSongHash.isEmpty()) {
         const QString oldHash = AppSettings::get<QString>(QStringLiteral("LastMedia"), "hash", QString());
@@ -95,6 +103,7 @@ QCborMap Config::buildSnapshot() const
 #define QUE_MUSIC_SNAPSHOT(TYPE, NAME, DEFAULT) \
     map.insert(QStringLiteral(#NAME), QCborValue::fromVariant(QVariant::fromValue(m_##NAME)));
     QUE_MUSIC_OPTIONS(QUE_MUSIC_SNAPSHOT)
+    QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_SNAPSHOT)
 #undef QUE_MUSIC_SNAPSHOT
     return map;
 }
@@ -107,6 +116,7 @@ bool Config::applyRemoteValue(const QString &key, const QVariant &value)
         return true; \
     }
     QUE_MUSIC_OPTIONS(QUE_MUSIC_APPLY)
+    QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_APPLY)
 #undef QUE_MUSIC_APPLY
     return false;
 }
@@ -125,6 +135,51 @@ void Config::applySnapshot(const QCborMap &snapshot)
     }
 }
 
+// 在线音乐缓存三项：同步机制与通用项一致（setter → persistOrForwardOption + optionChanged），
+// 仅多出 limitMb 上限收敛与目录默认值回退两处额外逻辑
+QString Config::streamCacheDir() const
+{
+    // 未自定义时回退 <configDir>/stream_cache，与 QueMusic.ini 同一配置根目录
+    static const QString defaultDir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                                      + QStringLiteral("/stream_cache");
+    return m_streamCacheDir.isEmpty() ? defaultDir : m_streamCacheDir;
+}
+
+void Config::set_streamCacheEnabled(bool enabled)
+{
+    if (m_streamCacheEnabled == enabled)
+        return;
+    m_streamCacheEnabled = enabled;
+    const QVariant boxed = QVariant::fromValue(enabled);
+    persistOrForwardOption("streamCacheEnabled", boxed);
+    emit streamCacheEnabledChanged();
+    emit optionChanged(QStringLiteral("streamCacheEnabled"), boxed);
+}
+
+void Config::set_streamCacheLimitMb(int limitMb)
+{
+    // 缓存上限只允许 [128, 16384] MB，越界值直接收敛
+    limitMb = qBound(128, limitMb, 16384);
+    if (m_streamCacheLimitMb == limitMb)
+        return;
+    m_streamCacheLimitMb = limitMb;
+    const QVariant boxed = QVariant::fromValue(limitMb);
+    persistOrForwardOption("streamCacheLimitMb", boxed);
+    emit streamCacheLimitMbChanged();
+    emit optionChanged(QStringLiteral("streamCacheLimitMb"), boxed);
+}
+
+void Config::set_streamCacheDir(const QString &dir)
+{
+    if (m_streamCacheDir == dir)
+        return;
+    m_streamCacheDir = dir;
+    const QVariant boxed = QVariant::fromValue(dir);
+    persistOrForwardOption("streamCacheDir", boxed);
+    emit streamCacheDirChanged();
+    emit optionChanged(QStringLiteral("streamCacheDir"), boxed);
+}
+
 void Config::persistOrForwardOption(const char *key, const QVariant &value)
 {
     if (isUiClient()) {
@@ -137,7 +192,11 @@ void Config::persistOrForwardOption(const char *key, const QVariant &value)
         return;
     }
 
-    AppSettings::setValue(QStringLiteral("Options"), QString::fromLatin1(key), value);
+    // 在线音乐缓存三项（key 以 streamCache 开头）持久化在独立 StreamCache 分组，其余仍在 Options
+    if (qstrncmp(key, "streamCache", sizeof("streamCache") - 1) == 0)
+        AppSettings::setValue(QStringLiteral("StreamCache"), QString::fromLatin1(key), value);
+    else
+        AppSettings::setValue(QStringLiteral("Options"), QString::fromLatin1(key), value);
 }
 
 void Config::onIpcEvent(const QString &event, const QCborMap &payload)
