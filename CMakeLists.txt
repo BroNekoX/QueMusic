@@ -246,6 +246,8 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/module/ColorExtractor.h
         cpp/module/GetWave.cpp
         cpp/module/GetWave.h
+        cpp/module/StreamCacheManager.cpp
+        cpp/module/StreamCacheManager.h
         cpp/FolderModel.cpp
         cpp/FolderModel.h
         cpp/DownloadManager.cpp
