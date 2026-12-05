@@ -96,6 +96,11 @@ struct GrowingFile
     std::function<void(bool)> onStall;    // 等数据状态翻转通知
     const std::atomic<bool> *abort = nullptr;
     bool stalled = false;
+    // 非 0 时 AVSEEK_SIZE 答远端全量大小。只对 ftyp 容器（mov/mp4/m4a/分片 m4s）启用：
+    // FFmpeg 拿这个值做 mov 头解析预算和 sidx 完备性判定，答前沿会把分片索引建一半，
+    // 播到索引尽头就误报文件结束。其余格式必须保持前沿语义——mp3 打开时要读文件尾找
+    // ID3v1，wav/无 Xing mp3 的时长缩放也依赖"FFmpeg 只见到前沿"的前提
+    qint64 totalBytes = 0;
 };
 
 namespace {
@@ -131,6 +136,9 @@ int growingRead(void *opaque, uint8_t *buf, int size)
 
         // n == 0：到了当前文件尾
         if (!g->feeding || !g->feeding()) {
+            // 供数刚结束的竞态保险：磁盘上还有没读完的数据就不是真 EOF，继续读
+            if (g->file.size() > g->file.pos())
+                continue;
             setStalled(g, false);
             return AVERROR_EOF;    // 下载已结束：真 EOF
         }
@@ -153,8 +161,13 @@ int growingRead(void *opaque, uint8_t *buf, int size)
 int64_t growingSeek(void *opaque, int64_t offset, int whence)
 {
     auto *g = static_cast<GrowingFile *>(opaque);
-    if (whence == AVSEEK_SIZE)
-        return g->file.size();
+    if (whence == AVSEEK_SIZE) {
+        // 实证依据（FFmpeg 9.0.2 mov.c）：头解析预算（mov_read_header 的 atom.size）与 sidx 的
+        // 完备性判定（is_complete = sidx 覆盖长度 == avio_size）都拿这个值；答前沿会把分片索引
+        // 冻结在起播时已下载的部分（B 站 .m4s 实测 20~28s 处 AVERROR_EOF 假播完）。只在 ftyp
+        // 容器且总大小已知时启用；其余格式退回前沿，保持旧行为
+        return g->totalBytes > 0 ? g->totalBytes : g->file.size();
+    }
 
     qint64 target = 0;
     switch (whence & ~AVSEEK_FORCE) {
@@ -469,6 +482,11 @@ bool FfmpegDecoder::openGrowingFile(const QString &path, QString *error)
     m_grow->feeding = m_feedingProbe;
     m_grow->onStall = m_stallCallback;
     m_grow->abort = &m_abort;
+    // 只认 ftyp 容器（见 GrowingFile::totalBytes 注释）；开头不是 ftyp 一律保持前沿语义
+    const QByteArray head = m_grow->file.read(12);
+    const bool ftypContainer = head.size() >= 8 && head.mid(4, 4) == QByteArrayLiteral("ftyp");
+    m_grow->totalBytes = ftypContainer ? m_expectedTotalBytes : 0;
+    m_grow->file.seek(0);
 
     auto *buffer = static_cast<unsigned char *>(av_malloc(kAvioBufferSize));
     m_avio = avio_alloc_context(buffer, kAvioBufferSize, 0, m_grow.get(), &growingRead, nullptr,
@@ -510,7 +528,9 @@ void FfmpegDecoder::calibrateDuration()
     if (!wav && !rawMp3)
         return;
 
-    const int64_t actualBytes = avio_size(m_fmt->pb);
+    // "已下载字节数"必须取前沿（文件当前大小），不能问 avio_size：AVSEEK_SIZE 现在返回的是
+    // 远端全量（见 growingSeek），拿它当已下字节会让时长缩放永远不触发
+    const qint64 actualBytes = m_grow->file.size();
     // ID3 标签（常内嵌封面）不是音频：FFmpeg 的估时只按标签之后的字节算，折算比例也得把它排除，
     // 否则大标签会让时长被严重低估
     const qint64 tagBytes = rawMp3 ? id3v2TagBytes(m_grow->file.fileName()) : 0;
