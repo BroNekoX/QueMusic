@@ -683,8 +683,12 @@ void AudioEngine::setSource(const QUrl &url)
 {
     if (!m_local)
         return;
-    if (m_source == url && m_mediaStatus != InvalidMedia && m_mediaStatus != NoMedia)
+    // 切歌占位中即使源没变也要重新走一遍：占位只能在这里解除，时长 / 元数据也要重新打开才回得来
+    // （单曲循环重播已缓存的歌就是这种情况：路径相同，但上一轮占位已把加载态清空）
+    if (m_source == url && m_mediaStatus != InvalidMedia && m_mediaStatus != NoMedia
+        && !m_local->placeholder.load(std::memory_order_acquire)) {
         return;
+    }
     clearNextSource();
     m_local->autoSwitchPending.store(false, std::memory_order_release);
     m_local->wantPlay.store(false, std::memory_order_release);
@@ -759,7 +763,9 @@ void AudioEngine::playSource(const QUrl &url, const QVariantMap &headers, int fa
     if (!m_local)
         return;
     setSourceHeaders(headers);
-    if (m_source == url && m_mediaStatus != InvalidMedia && m_mediaStatus != NoMedia) {
+    // 占位中不走"同源只需从头播"的捷径：那条路不经过 setSource，占位解不开
+    if (m_source == url && m_mediaStatus != InvalidMedia && m_mediaStatus != NoMedia
+        && !m_local->placeholder.load(std::memory_order_acquire)) {
         setPosition(0);
         play();
     } else {
