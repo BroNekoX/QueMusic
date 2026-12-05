@@ -8,10 +8,13 @@
 #include <QtGlobal>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <thread>
+#include <utility>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -214,6 +217,20 @@ bool FfmpegDecoder::open(const QString &pathOrUrl, QString *error, const QByteAr
     else if (stream->duration > 0)
         m_meta.durationMs = qint64(stream->duration * av_q2d(stream->time_base) * 1000.0);
 
+    // 渐进式下载（.part 文件）的时长校准：供数期间文件不完整，上面算出的时长往往偏小，
+    // 需用引擎侧已知的"外部真值"修正。expectedDurationMs 来自在线 API，最可信，优先于缩放。
+    if (m_expectedDurationMs > 0) {
+        m_meta.durationMs = m_expectedDurationMs;
+    } else if (m_expectedTotalBytes > 0 && m_meta.durationMs > 0
+               && m_codecCtx->codec_id == AV_CODEC_ID_MP3) {
+        // MP3 无全局头，时长 ≈ 文件大小/比特率，与大小成正比，按总字节数等比放大即可还原；
+        // flac 的时长在 STREAMINFO 头、wav 的在头部字段里，本就是真实值，不可缩放，故仅限 mp3。
+        const qint64 actualBytes = avio_size(m_fmt->pb);
+        if (actualBytes > 0 && m_expectedTotalBytes > actualBytes)
+            m_meta.durationMs = qint64(double(m_meta.durationMs)
+                                       * double(m_expectedTotalBytes) / double(actualBytes));
+    }
+
     AVDictionary *meta = stream->metadata;
     m_meta.tagTitle = dictValue(meta, "title");
     m_meta.artist = dictValue(meta, "artist");
@@ -284,6 +301,21 @@ void FfmpegDecoder::setTargetFormat(int sampleRate, int channels)
     m_outChannels = ch;
     if (m_codecCtx)
         buildResampler();
+}
+
+void FfmpegDecoder::setFeedingProbe(std::function<bool()> probe)
+{
+    m_feedingProbe = std::move(probe);
+}
+
+void FfmpegDecoder::setExpectedDurationMs(qint64 ms)
+{
+    m_expectedDurationMs = ms;
+}
+
+void FfmpegDecoder::setExpectedTotalBytes(qint64 bytes)
+{
+    m_expectedTotalBytes = bytes;
 }
 
 void FfmpegDecoder::close()
@@ -372,7 +404,30 @@ int FfmpegDecoder::decodeNextFrame()
         if (ret == AVERROR(EAGAIN)) {
             if (m_eof)
                 return 0;
-            const int read = av_read_frame(m_fmt, m_pkt);
+            // 读前记录位置：撞上 EOF 后用同位置 seek 复位 AVIOContext 的 reached_eof，
+            // 之后的 av_read_frame 才会真正重试而不是立即再报 EOF（官方认可的惯用法）
+            const qint64 readPos = avio_tell(m_fmt->pb);
+            int read = av_read_frame(m_fmt, m_pkt);
+            // 渐进式下载：.part 文件被下载线程持续追加，av_read_frame 会先于数据到达读到
+            // AVERROR_EOF。文件仍在增长时 EOF 只能"等待"而非终止——否则 decodeLoop 会把它
+            // 当成自然播完而误切歌。probe 为空或返回 false 时保持原有 EOF 语义不变。
+            if (read == AVERROR_EOF && m_feedingProbe && m_feedingProbe()) {
+                const auto waitStart = std::chrono::steady_clock::now();
+                for (;;) {
+                    if (m_abort.load(std::memory_order_relaxed))
+                        break; // 设备重建/切歌：立即退出等待，按自然 EOF 收尾
+                    if (!m_feedingProbe())
+                        break; // 下载已结束：这就是真 EOF
+                    if (std::chrono::steady_clock::now() - waitStart
+                        > std::chrono::seconds(15))
+                        break; // 兜底：文件迟迟不增长，按自然 EOF 收尾，避免解码线程永久卡死
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    avio_seek(m_fmt->pb, readPos, SEEK_SET);
+                    read = av_read_frame(m_fmt, m_pkt);
+                    if (read != AVERROR_EOF)
+                        break; // 读到数据或真实错误码，交回下方原有逻辑处理
+                }
+            }
             if (read >= 0) {
                 if (m_pkt->stream_index == m_streamIndex)
                     avcodec_send_packet(m_codecCtx, m_pkt);
