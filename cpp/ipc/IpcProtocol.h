@@ -73,6 +73,8 @@ inline constexpr QLatin1StringView PlaybackStopSleep("playback.stopSleep");
 inline constexpr QLatin1StringView PlaybackSaveQueue("playback.saveQueue");
 inline constexpr QLatin1StringView PlaybackClearHistory("playback.clearHistory");
 inline constexpr QLatin1StringView PlaybackCoverCacheOp("playback.coverCacheOp");
+// 在线流缓存管理：payload {action:"usage"} → {usageBytes:qint64}；{action:"clear"} → {ok:true}
+inline constexpr QLatin1StringView StreamCacheManage("playback.streamCacheManage");
 
 // Queue & History
 inline constexpr QLatin1StringView QueueAppend("queue.append");

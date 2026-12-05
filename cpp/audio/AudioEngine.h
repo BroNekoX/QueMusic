@@ -233,6 +233,9 @@ public:
     Q_INVOKABLE void pause();
     Q_INVOKABLE void stop();
     void playSource(const QUrl &url, const QVariantMap &headers = {}, int fadeInMs = 0);
+    // 渐进式下载提示：下次 setSource 消费一次（一次性，不清零会被下一源复用，调用方每源必须显式设置含清零）
+    void setStreamingHints(qint64 expectedDurationMs, qint64 expectedTotalBytes,
+                           std::function<bool()> feedingProbe);
     void beginLoading();
 
     Q_INVOKABLE void fadeTo(qreal target, int ms);

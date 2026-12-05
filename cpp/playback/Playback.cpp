@@ -14,6 +14,7 @@
 #include <QCborValue>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -125,6 +126,29 @@ Playback::Playback(QObject *parent)
         m_historyLimit = qMax(20, config->historyLimit());
         m_history.setLimit(m_historyLimit);
     });
+
+    // 在线流缓存：目录/上限跟随 Config；开关是否生效由各起播路径即时读取
+    // （中途关闭不打断当前曲目，下一源起走直连）
+    m_streamCache = new StreamCacheManager(this);
+    {
+        const QString cacheDir = config->streamCacheDir();
+        if (!cacheDir.isEmpty()) {
+            QDir().mkpath(cacheDir);
+            m_streamCache->setCacheDir(cacheDir);
+        }
+        m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
+    }
+    connect(config, &Config::streamCacheDirChanged, this, [this, config] {
+        const QString dir = config->streamCacheDir();
+        if (dir.isEmpty())
+            return;
+        QDir().mkpath(dir);
+        m_streamCache->setCacheDir(dir);
+    });
+    connect(config, &Config::streamCacheLimitMbChanged, this, [this, config] {
+        m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
+    });
+
     connect(m_cover, &CoverHelper::localCoverReady, this, &Playback::onLocalCoverReady);
 
     connect(&m_queue, &QueueModel::contentsChanged, this, &Playback::onQueueChanged);
@@ -165,6 +189,7 @@ Playback::~Playback()
         s_instance = nullptr;
     if (isUiClient())
         return;
+    releaseStreamSession();
     saveQueue();
     m_engine.stop();
     m_engine.setTrackAdvancedCallback({});
@@ -295,6 +320,8 @@ void Playback::playIndex(int index)
     const QueueTrack track = m_queue.trackAt(index);
     if (track.path.isEmpty())
         return;
+    // 切歌：归还上一在线源的缓存会话并清掉引擎里的一次性流提示
+    releaseStreamSession();
     m_pauseTimer.stop();
     setInplay(true);
     m_current = track;
@@ -405,9 +432,98 @@ void Playback::openWebDav(const QueueTrack &track)
     const QVariantMap headers = auth.isEmpty()
         ? QVariantMap()
         : QVariantMap{{QStringLiteral("Authorization"), auth}};
+    // 开关开启时优先走流缓存三策略起播（WebDAV 无 API 时长，expectedDurationMs 恒为 0，
+    // MP3 靠 totalBytes 缩放）；会话失败自动回退下方等价的直连 http 播放
+    if (m_streamCache && Config::instance()->streamCacheEnabled()) {
+        openStreamSession(QUrl(track.path), headers,
+                          [this](const QUrl &source, const QVariantMap &h) {
+                              m_pauseTimer.stop();
+                              setInplay(true);
+                              m_engine.playSource(source, h, m_fadeEnabled ? m_fadeMs : 0);
+                          });
+        recordHistory();
+        prepareNext();
+        return;
+    }
     m_engine.playSource(QUrl(track.path), headers, m_fadeEnabled ? m_fadeMs : 0);
     recordHistory();
     prepareNext();
+}
+
+// 归还当前在线流缓存会话并清引擎提示。切歌（playIndex/adoptAuto）、析构时调用；
+// release 与 obtain 严格配对，引用归零后 manager 停网络、保 .part 供下次续传。
+void Playback::releaseStreamSession()
+{
+    m_engine.setStreamingHints(0, 0, {});
+    if (m_streamSession) {
+        // 先断开本对象在该会话上的全部回调，再归还引用：
+        // 同 URL 会话对象会被 manager 复用，残留连接可能在 A→B→A 后触发过期起播
+        disconnect(m_streamSession.data(), nullptr, this, nullptr);
+        if (m_streamCache)
+            m_streamCache->release(m_streamSession.data());
+        m_streamSession = nullptr;
+    }
+}
+
+// 经流缓存起播在线 URL：manager 探测后按三策略回调（ready 都会补发，不会错过）：
+//   Direct          → ready 时 localPath 即完整文件，无提示直接播
+//   Streamed        → ready 时 localPath 为 .part，带 totalBytes + 供数探针边下边播
+//   WaitForComplete → 下载转正完成后 ready，localPath 为完整文件，无提示直接播
+// failed 只发一次：归还引用并回退直连。所有回调先校验「仍是当前会话 + 当前曲目」，
+// 防切歌竞态（含同 URL 会话被复用的 A→B→A 场景，用自增代数甄别）。
+void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &headers,
+                                 const std::function<void(const QUrl &source, const QVariantMap &headers)> &start)
+{
+    if (!m_streamCache) {
+        // 无 manager（UiClient 理论不可达）：退化为直连
+        m_engine.setStreamingHints(0, 0, {});
+        start(remoteUrl, headers);
+        return;
+    }
+    StreamCacheSession *session = m_streamCache->obtain(remoteUrl, headers);
+    if (!session) {
+        // 空/非 http(s) URL 拿不到会话：与开关关闭等价，直接直连
+        m_engine.setStreamingHints(0, 0, {});
+        start(remoteUrl, headers);
+        return;
+    }
+    m_streamSession = session;
+    const int gen = ++m_streamSessionGen;
+    const QPointer<StreamCacheSession> guard(session);
+    const QString hash = m_current.path;
+    connect(session, &StreamCacheSession::ready, this, [this, gen, hash, guard, start] {
+        if (guard.isNull() || gen != m_streamSessionGen || guard != m_streamSession
+            || hash != m_current.path)
+            return; // 已切歌/已回退：过期回调丢弃
+        const QString path = guard->localPath();
+        if (path.isEmpty())
+            return;
+        if (guard->strategy() == StreamCacheSession::Strategy::Streamed) {
+            // 边下边播：expectedDurationMs 本期不接（在线 API 时长不经 onUrlplay 链路传递，
+            // WebDAV 亦无 API 时长），MP3 靠 totalBytes 等比缩放时长；探针判空防悬挂
+            m_engine.setStreamingHints(0, guard->totalBytes(),
+                                       [g = guard] { return g && g->isFeeding(); });
+        } else {
+            // Direct / WaitForComplete：完整文件无需任何提示
+            m_engine.setStreamingHints(0, 0, {});
+        }
+        start(QUrl::fromLocalFile(path), QVariantMap());
+        // 起播此刻 engine.source() 才就位：补一次预取（与直连路径在 playSource 后预取对齐）
+        prepareNext();
+    });
+    connect(session, &StreamCacheSession::failed, this,
+            [this, gen, hash, guard, remoteUrl, headers, start] {
+                if (guard.isNull() || gen != m_streamSessionGen || guard != m_streamSession
+                    || hash != m_current.path)
+                    return; // 已切歌：过期失败事件丢弃（会话引用已由切歌路径归还）
+                if (m_streamCache)
+                    m_streamCache->release(guard.data());
+                m_streamSession = nullptr;
+                // 回退直连：提示清零后按原始 URL/头走与开关关闭完全相同的路径
+                m_engine.setStreamingHints(0, 0, {});
+                start(remoteUrl, headers);
+                prepareNext();
+            });
 }
 
 void Playback::prepareNext()
@@ -490,6 +606,8 @@ void Playback::adoptAuto(int index, const QString &path)
     const int row = rowFor(index, path);
     if (row < 0)
         return;
+    // 自动切歌：归还上一在线源的缓存会话并清引擎提示（新源已由解码线程直开，无流提示）
+    releaseStreamSession();
     const QueueTrack track = m_queue.trackAt(row);
     const bool ready = m_next.index == index && m_next.track.path == track.path;
     const QString title = ready && !m_next.title.isEmpty() ? m_next.title : track.name;
@@ -1065,14 +1183,29 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
         m_api->setLyricsData({});
         m_api->setLyricsTranslate({});
     }
-    if (pending && !m_inplay) {
-        m_engine.setSource(QUrl(playurl));
-        if (!m_pauseTimer.isActive())
-            m_engine.pause();
+    // 起播动作（本地缓存文件或回退直连的 playurl 都走这里，保持占位暂停/起播分支与现状一致）
+    const bool pausedStart = pending && !m_inplay;
+    const std::function<void(const QUrl &, const QVariantMap &)> startSource =
+        [this, pausedStart](const QUrl &source, const QVariantMap &headers) {
+            m_engine.setSourceHeaders(headers);
+            if (pausedStart) {
+                m_engine.setSource(source);
+                if (!m_pauseTimer.isActive())
+                    m_engine.pause();
+            } else {
+                m_pauseTimer.stop();
+                setInplay(true);
+                m_engine.playSource(source, headers, m_fadeEnabled ? m_fadeMs : 0);
+            }
+        };
+    if (m_streamCache && Config::instance()->streamCacheEnabled()) {
+        // 开关开启：经流缓存三策略起播（expectedDurationMs 为 0，在线 API 时长不经此传递；
+        // MP3 靠 totalBytes 缩放），失败自动回退直连
+        openStreamSession(QUrl(playurl), QVariantMap(), startSource);
     } else {
-        m_pauseTimer.stop();
-        setInplay(true);
-        m_engine.playSource(QUrl(playurl), {}, m_fadeEnabled ? m_fadeMs : 0);
+        // 开关关闭：与现状完全一致的直连
+        m_engine.setStreamingHints(0, 0, {});
+        startSource(QUrl(playurl), QVariantMap());
     }
     m_next = {};
     recordHistory();

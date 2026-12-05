@@ -552,6 +552,26 @@ bool PlaybackRpcHandler::handlePlaybackRequest(QLocalSocket *client, qint64 id,
         }
         return true;
     }
+    if (method == IpcMethod::StreamCacheManage) {
+        StreamCacheManager *cache = m_playback->streamCacheManager();
+        if (!cache) {
+            respondError(client, id, QStringLiteral("StreamCacheManager unavailable"));
+            return true;
+        }
+        const QString action = params.contains(QStringLiteral("action"))
+                                   ? params.value(QStringLiteral("action")).toString()
+                                   : params.value(QStringLiteral("op")).toString();
+        if (action == QLatin1String("usage")) {
+            // 目录扫描脏读无妨，仅用于设置页展示占用
+            respondOk(client, id, {{QStringLiteral("usageBytes"), cache->totalBytes()}});
+        } else if (action == QLatin1String("clear")) {
+            cache->clearCache();
+            respondOk(client, id, {{QStringLiteral("ok"), true}});
+        } else {
+            respondError(client, id, QStringLiteral("Unknown stream cache action: ") + action);
+        }
+        return true;
+    }
 
     respondError(client, id, QStringLiteral("Unknown playback method: ") + method);
     return true;

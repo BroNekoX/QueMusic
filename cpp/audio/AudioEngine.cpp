@@ -196,6 +196,14 @@ struct AudioEngine::LocalCore
     QUrl pendingUrl;
     int pendingEpoch = 0;
     QMutex pendingUrlMutex;
+    // 渐进式下载提示：setStreamingHints 存入，setSource 在同锁段消费一次并清零
+    qint64 pendingHintDurationMs = 0;
+    qint64 pendingHintTotalBytes = 0;
+    std::function<bool()> pendingHintProbe;
+    // setSource 消费出的、随 open 请求携带给解码线程的数据；open 失败重试复用，下次 setSource 覆盖
+    qint64 openHintDurationMs = 0;
+    qint64 openHintTotalBytes = 0;
+    std::function<bool()> openHintProbe;
     std::atomic<bool> decodeEof{false};
     std::atomic<bool> drained{false};
     std::atomic<qint64> seekRequest{-1};
@@ -695,11 +703,32 @@ void AudioEngine::setSource(const QUrl &url)
         m_local->pendingUrl = url;
         m_local->pendingHeaders = m_sourceHeaders;
         m_local->pendingEpoch = epoch;
+        // 消费一次性渐进下载提示，塞进随本次 open 请求携带的数据；
+        // 未显式设置的下一源天然回到 0/0/空探针，行为与现状一致
+        m_local->openHintDurationMs = m_local->pendingHintDurationMs;
+        m_local->openHintTotalBytes = m_local->pendingHintTotalBytes;
+        m_local->openHintProbe = std::move(m_local->pendingHintProbe);
+        m_local->pendingHintDurationMs = 0;
+        m_local->pendingHintTotalBytes = 0;
+        m_local->pendingHintProbe = nullptr;
     }
     setMediaStatus(LoadingMedia);
     emit durationChanged();
     emit metaDataChanged();
     m_local->openRequest.store(true);
+}
+
+// 渐进式下载提示：存入 pendingHint*（pendingUrlMutex 保护），由下次 setSource 消费。
+// UiClient 无本地解码管线，直接忽略。
+void AudioEngine::setStreamingHints(qint64 expectedDurationMs, qint64 expectedTotalBytes,
+                                    std::function<bool()> feedingProbe)
+{
+    if (!m_local)
+        return;
+    QMutexLocker lock(&m_local->pendingUrlMutex);
+    m_local->pendingHintDurationMs = expectedDurationMs;
+    m_local->pendingHintTotalBytes = expectedTotalBytes;
+    m_local->pendingHintProbe = std::move(feedingProbe);
 }
 
 void AudioEngine::playSource(const QUrl &url, const QVariantMap &headers, int fadeInMs)
@@ -1591,6 +1620,11 @@ void AudioEngine::decodeLoop()
                     m_local->nextHeaders.clear();
                     m_local->pendingUrl = url;
                     m_local->pendingHeaders = headers;
+                    // 自动切到预取的下一源（本期预取不含流缓存提示）：显式清零随路提示，
+                    // 避免上一源的探针/时长提示泄漏到下一源
+                    m_local->openHintDurationMs = 0;
+                    m_local->openHintTotalBytes = 0;
+                    m_local->openHintProbe = nullptr;
                     epoch = m_local->sourceEpoch.load(std::memory_order_acquire);
                     m_local->pendingEpoch = epoch;
                 }
@@ -1614,6 +1648,14 @@ void AudioEngine::decodeLoop()
                 headerText += it.key().toUtf8() + ": " + it.value().toString().toUtf8() + "\r\n";
             m_local->opening.store(true, std::memory_order_release);
             m_local->decoder.clearAbort();
+            // 渐进式下载提示随 open 请求携带：每次 open 前都显式应用（未设提示的源为 0/0/空探针，
+            // 与现状一致）；open 被输出重建打断而重试时提示仍在（下次 setSource 才覆盖）
+            {
+                QMutexLocker lock(&m_local->pendingUrlMutex);
+                m_local->decoder.setExpectedDurationMs(m_local->openHintDurationMs);
+                m_local->decoder.setExpectedTotalBytes(m_local->openHintTotalBytes);
+                m_local->decoder.setFeedingProbe(m_local->openHintProbe);
+            }
             const bool ok = !url.isEmpty()
                             && m_local->decoder.open(toSourceUrl(url), &error, headerText);
             m_local->opening.store(false, std::memory_order_release);

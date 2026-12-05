@@ -4,6 +4,7 @@
 #pragma once
 
 #include "module/CoverHelper.h"
+#include "module/StreamCacheManager.h"
 #include "PlaybackCursor.h"
 #include "PlaybackHistory.h"
 #include "audio/AudioEngine.h"
@@ -18,6 +19,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <atomic>
+#include <functional>
 
 class MusicApiService;
 class PlaybackRemote;
@@ -69,6 +71,8 @@ public:
     QueueModel *queue() { return &m_queue; }
     PlaybackHistory *history() { return &m_history; }
     CoverHelper *coverHelper() { return m_cover; }
+    // 在线流缓存管理器（仅 daemon/单进程创建；UiClient 为空），供 RPC 查占用/清缓存用
+    StreamCacheManager *streamCacheManager() const { return m_streamCache; }
 
     int count() const { return m_queue.count(); }
     bool inplay() const { return m_inplay; }
@@ -166,6 +170,12 @@ private:
     void openLocal(const QueueTrack &track, const QString &localPath);
     void openOnline(const QueueTrack &track);
     void openWebDav(const QueueTrack &track);
+    // 归还当前在线流缓存会话并清引擎提示（切歌/关开关时的统一清理点）
+    void releaseStreamSession();
+    // 经流缓存起播一个在线 URL：Direct/Streamed/WaitForComplete 三策略 + 失败回退直连。
+    // start(source, headers) 是真正起播的动作（本地文件或回退的直连 URL），由调用方按现场状态定义
+    void openStreamSession(const QUrl &remoteUrl, const QVariantMap &headers,
+                           const std::function<void(const QUrl &source, const QVariantMap &headers)> &start);
     void prepareNext();
     void onTrackAdvanced();
     void adoptAuto(int index, const QString &path);
@@ -204,6 +214,11 @@ private:
     PlaybackCursor m_cursor;
     CoverHelper *m_cover = nullptr;
     QPointer<MusicApiService> m_api;
+    // 在线流缓存（daemon/单进程侧）；m_streamSession 为当前曲目的活跃会话（QPointer 防悬挂），
+    // m_streamSessionGen 每次新会话递增，供 ready/failed 回调丢弃切歌竞态下的过期事件
+    StreamCacheManager *m_streamCache = nullptr;
+    QPointer<StreamCacheSession> m_streamSession;
+    int m_streamSessionGen = 0;
     inline static Playback *s_instance = nullptr;
 
     QTimer m_sleepTimer;
