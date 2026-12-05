@@ -136,12 +136,20 @@ public:
     void set_streamCacheLimitMb(int limitMb);
     void set_streamCacheDir(const QString &dir);
 
+    // 「在线音乐缓存」设置页的占用查询/清除：仅 UI 进程有效，daemon 进程内为 no-op；
+    // 走阻塞式 IpcClient::call（用法同 main.cpp AppHello），默认 -1 表示未知/查询失败（UI 显示 --）
+    Q_PROPERTY(qint64 streamCacheUsageBytes READ streamCacheUsageBytes NOTIFY streamCacheUsageChanged FINAL)
+    qint64 streamCacheUsageBytes() const { return m_streamCacheUsageBytes; }
+    Q_INVOKABLE void refreshStreamCacheUsage();
+    Q_INVOKABLE void clearStreamCache();
+
 signals:
     void optionChanged(const QString &key, const QVariant &value);
 #define QUE_MUSIC_SIGNAL(TYPE, NAME, DEFAULT) void NAME##Changed();
     QUE_MUSIC_OPTIONS(QUE_MUSIC_SIGNAL)
     QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_SIGNAL)
 #undef QUE_MUSIC_SIGNAL
+    void streamCacheUsageChanged();
 
 private:
     explicit Config(QObject *parent = nullptr);
@@ -154,4 +162,7 @@ private:
     bool m_streamCacheEnabled = false;
     int m_streamCacheLimitMb = 512;
     QString m_streamCacheDir;
+
+    // 在线音乐缓存占用字节数（UI 进程专用，不持久化；-1 = 未知/查询失败）
+    qint64 m_streamCacheUsageBytes = -1;
 };

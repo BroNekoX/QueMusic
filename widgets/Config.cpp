@@ -180,6 +180,38 @@ void Config::set_streamCacheDir(const QString &dir)
     emit optionChanged(QStringLiteral("streamCacheDir"), boxed);
 }
 
+// 「在线音乐缓存」占用查询/清除：阻塞式 call（用法同 main.cpp AppHello），仅 UI 进程执行
+void Config::refreshStreamCacheUsage()
+{
+    if (!isUiClient())
+        return;
+    const auto result = IpcClient::instance()->call(
+        IpcMethod::StreamCacheManage,
+        {{QStringLiteral("action"), QStringLiteral("usage")}},
+        2000);
+    // 查询失败/超时时保持 -1（UI 显示 "--"），避免误报成 0
+    m_streamCacheUsageBytes = result.ok
+                                  ? static_cast<qint64>(result.payload.value(QStringLiteral("usageBytes")).toInteger())
+                                  : -1;
+    emit streamCacheUsageChanged();
+}
+
+void Config::clearStreamCache()
+{
+    if (!isUiClient())
+        return;
+    const auto result = IpcClient::instance()->call(
+        IpcMethod::StreamCacheManage,
+        {{QStringLiteral("action"), QStringLiteral("clear")}},
+        2000);
+    if (!result.ok)
+        return;
+    m_streamCacheUsageBytes = 0;
+    emit streamCacheUsageChanged();
+    // 清除成功后再查一次，让占用显示回到真实值
+    refreshStreamCacheUsage();
+}
+
 void Config::persistOrForwardOption(const char *key, const QVariant &value)
 {
     if (isUiClient()) {
