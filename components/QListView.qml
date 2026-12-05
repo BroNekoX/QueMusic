@@ -20,6 +20,50 @@ ListView {
     property list<int> selectedIndices: []
     // Set 只在选择态变化时重建一次；delegate 的 color 绑定只做 O(1) 查询。
     readonly property var selectedSet: new Set(selectedIndices)
+    // 连续选中段：相邻的选中行拼成一块，只有段首/段尾保留圆角。
+    // 每项记录本行在段内的位置（first/last）。
+    readonly property var selectionRuns: {
+        const picked = []
+        const seen = new Set()
+        for (let i = 0; i < selectedIndices.length; ++i) {
+            const idx = selectedIndices[i]
+            if (!seen.has(idx)) {
+                seen.add(idx)
+                picked.push(idx)
+            }
+        }
+        picked.sort((a, b) => a - b)
+        const runs = new Map()
+        let first = -1
+        let last = -1
+        const commit = function (end) {
+            for (let i = first; i <= end; ++i) {
+                runs.set(i, {
+                    first: i === first,
+                    last: i === end
+                })
+            }
+        }
+        for (let k = 0; k < picked.length; ++k) {
+            const idx = picked[k]
+            if (first < 0) {
+                first = idx
+                last = idx
+            } else if (idx === last + 1) {
+                last = idx
+            } else {
+                commit(last)
+                first = idx
+                last = idx
+            }
+        }
+        if (first >= 0)
+            commit(last)
+        return runs
+    }
+    // 选中段的圆角只加在首尾；行内用纯色，避免逐行色块在交界处叠出深色带
+    property int selectRadius: Style.cubeRadius
+    property bool selectMode: false   // 选择模式：点击行时给一次高光反馈
     property bool isList: false
     property bool rowActions: true   // 行尾收藏/加入列表按钮（MV 行关闭）
     property int artistX: width / 2 - 32
@@ -298,6 +342,14 @@ ListView {
             ? listDel.cover.replace("{size}", "64")
             : ""
 
+        // 当前行所在的连续选中段；未选中时为 null
+        readonly property var selRun: view.selectionRuns.get(listDel.index) || null
+        readonly property bool isSelected: listDel.selRun !== null
+        readonly property real edgeTopRadius: listDel.selRun && listDel.selRun.first ? view.selectRadius : 0
+        readonly property real edgeBottomRadius: listDel.selRun && listDel.selRun.last ? view.selectRadius : 0
+        readonly property real hoverTopRadius: listDel.isSelected ? listDel.edgeTopRadius : Style.labelRadius
+        readonly property real hoverBottomRadius: listDel.isSelected ? listDel.edgeBottomRadius : Style.labelRadius
+
         readonly property bool isFav: {
             view.favModel.favoriteRevision
             return listDel.rowKey !== "" && view.favModel.isFavorite(listDel.rowKey, view.favType)
@@ -309,14 +361,63 @@ ListView {
 
         height: 60
         width: ListView.view.width - 16
-        color: view.selectedSet.has(listDel.index) ? Theme.containColor : "#00000000"
-        radius: Style.labelRadius
+        color: "transparent"
         property int transY: 0
         transform: Translate { y: listDel.transY }
 
         // reuseItems 下非 model 提供的属性不会随复用自动恢复，按官方建议手动复位
-        ListView.onReused: { listDel.transY = 0; listDel.opacity = 1; }
-        ListView.onPooled: { listDel.transY = 0; listDel.opacity = 1; }
+        ListView.onReused: {
+            listDel.transY = 0;
+            listDel.opacity = 1;
+            selectFlashAnime.stop();
+            selectFlash.opacity = 0;
+        }
+        ListView.onPooled: {
+            listDel.transY = 0;
+            listDel.opacity = 1;
+            selectFlashAnime.stop();
+            selectFlash.opacity = 0;
+        }
+
+        // 连续选中段：段内直角相接，只有段首/段尾有圆角。
+        // 整段同一块纯色，不画渐变、不留负边距——相邻行不会有 1px 重叠，
+        // 也就不会在交界处叠出一条更深的色带。
+        Rectangle {
+            id: selectBg
+            anchors.fill: parent
+            topLeftRadius: listDel.edgeTopRadius
+            topRightRadius: listDel.edgeTopRadius
+            bottomLeftRadius: listDel.edgeBottomRadius
+            bottomRightRadius: listDel.edgeBottomRadius
+            color: Theme.containColor
+            opacity: listDel.isSelected ? 1 : 0
+            // 选中/取消都淡入淡出，不再是“瞬间刷一块色”
+            Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        }
+
+        // 点击的一瞬间再闪一层高光，让“勾上/取消”有明确的点击反馈。
+        // 由页面通过 selectMode 打开；点击时直接触发，不依赖 isSelected 的首次绑定。
+        Rectangle {
+            id: selectFlash
+            anchors.fill: parent
+            topLeftRadius: listDel.edgeTopRadius
+            topRightRadius: listDel.edgeTopRadius
+            bottomLeftRadius: listDel.edgeBottomRadius
+            bottomRightRadius: listDel.edgeBottomRadius
+            color: Theme.containOutColor
+            opacity: 0
+        }
+        SequentialAnimation {
+            id: selectFlashAnime
+            NumberAnimation {
+                target: selectFlash
+                property: "opacity"
+                from: 0.18
+                to: 0
+                duration: 320
+                easing.type: Easing.OutCubic
+            }
+        }
 
         MultiEffect {
             source: image.status === Image.Ready ? image : Options.musicpic
@@ -394,9 +495,13 @@ ListView {
         Rectangle {
             width: listDel.width
             height: 60
-            radius: Style.labelRadius
+            topLeftRadius: listDel.hoverTopRadius
+            topRightRadius: listDel.hoverTopRadius
+            bottomLeftRadius: listDel.hoverBottomRadius
+            bottomRightRadius: listDel.hoverBottomRadius
             color: Theme.hoverColor
-            opacity: hoverArea.hovered || menu.displayIndex === listDel.index ? 1 : 0
+            // 选中行不再叠悬停高光：半透明高光压在选择块上会混出一块深浅不一的色斑
+            opacity: !listDel.isSelected && (hoverArea.hovered || menu.displayIndex === listDel.index) ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 128; easing.type: Easing.OutCubic } }
             TapHandler {
                 gesturePolicy: TapHandler.WithinBounds
@@ -406,6 +511,8 @@ ListView {
                         menu.index = listDel.index;
                         view.menu.popup();
                     } else {
+                        if (view.selectMode)
+                            selectFlashAnime.restart();
                         view.clicked(listDel.index);
                     }
                     listDel.forceActiveFocus();
