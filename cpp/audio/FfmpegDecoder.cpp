@@ -4,6 +4,8 @@
 #include "FfmpegDecoder.h"
 
 #include <QDebug>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QtGlobal>
 
@@ -81,6 +83,153 @@ int layoutChannels(const AVChannelLayout &layout)
 
 } // namespace
 
+// ---------------------------------------------------------------- 渐进式下载的自定义 IO
+//
+// .part 文件还在被下载线程追加时，FFmpeg 自带的 file 协议会把"当前文件尾"当成 EOF。
+// 这里把文件包成自定义 AVIOContext：读到前沿就在回调里等数据，供数探针说"下完了"之后
+// 读到文件尾才是真 EOF。上下文只被解码线程使用。
+
+struct GrowingFile
+{
+    QFile file;
+    std::function<bool()> feeding;        // true = 文件还会增长
+    std::function<void(bool)> onStall;    // 等数据状态翻转通知
+    const std::atomic<bool> *abort = nullptr;
+    bool stalled = false;
+};
+
+namespace {
+
+constexpr int kAvioBufferSize = 64 * 1024;
+constexpr int kStallSignalMs = 300;            // 等数据超过这个时长才上报"缓冲中"，抹掉正常的前沿抖动
+constexpr int kStallHardTimeoutMs = 60000;     // 探针一直说"还在下载"却始终没有数据的兜底
+
+void setStalled(GrowingFile *g, bool on)
+{
+    if (g->stalled == on)
+        return;
+    g->stalled = on;
+    if (g->onStall)
+        g->onStall(on);
+}
+
+int growingRead(void *opaque, uint8_t *buf, int size)
+{
+    auto *g = static_cast<GrowingFile *>(opaque);
+    if (size <= 0)
+        return 0;
+
+    QElapsedTimer wait;
+    for (;;) {
+        const qint64 n = g->file.read(reinterpret_cast<char *>(buf), size);
+        if (n > 0) {
+            setStalled(g, false);
+            return int(n);
+        }
+        if (n < 0)
+            return AVERROR(EIO);
+
+        // n == 0：到了当前文件尾
+        if (!g->feeding || !g->feeding()) {
+            setStalled(g, false);
+            return AVERROR_EOF;    // 下载已结束：真 EOF
+        }
+        if (g->abort && g->abort->load(std::memory_order_relaxed)) {
+            setStalled(g, false);
+            return AVERROR_EXIT;   // 切歌/设备重建：立即退出等待
+        }
+        if (!wait.isValid()) {
+            wait.start();
+        } else if (wait.elapsed() > kStallHardTimeoutMs) {
+            setStalled(g, false);
+            return AVERROR(ETIMEDOUT);
+        }
+        if (wait.elapsed() >= kStallSignalMs)
+            setStalled(g, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+int64_t growingSeek(void *opaque, int64_t offset, int whence)
+{
+    auto *g = static_cast<GrowingFile *>(opaque);
+    if (whence == AVSEEK_SIZE)
+        return g->file.size();
+
+    qint64 target = 0;
+    switch (whence & ~AVSEEK_FORCE) {
+    case SEEK_SET:
+        target = offset;
+        break;
+    case SEEK_CUR:
+        target = g->file.pos() + offset;
+        break;
+    case SEEK_END:
+        target = g->file.size() + offset;
+        break;
+    default:
+        return AVERROR(EINVAL);
+    }
+    if (target < 0)
+        return AVERROR(EINVAL);
+    // 允许 seek 到尚未下载的位置：后续 read 会在前沿等数据
+    return g->file.seek(target) ? target : AVERROR(EIO);
+}
+
+// ID3v2 标签占用的字节数（10 字节标签头 + 标签体 + 可选的 10 字节 footer）；
+// 开头不是 ID3v2 返回 0
+qint64 id3v2TagBytes(const uchar *head, int size)
+{
+    if (size < 10 || memcmp(head, "ID3", 3) != 0)
+        return 0;
+    // 长度是 syncsafe：每字节 7 位
+    const int tagSize = ((head[6] & 0x7f) << 21) | ((head[7] & 0x7f) << 14) | ((head[8] & 0x7f) << 7)
+                        | (head[9] & 0x7f);
+    return 10 + tagSize + ((head[5] & 0x10) ? 10 : 0);
+}
+
+qint64 id3v2TagBytes(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    const QByteArray head = file.read(10);
+    return id3v2TagBytes(reinterpret_cast<const uchar *>(head.constData()), int(head.size()));
+}
+
+// mp3 是否带帧计数头（Xing / Info / VBRI）。带的话时长写在头里、与文件大小无关；
+// 不带的话 FFmpeg 只能按"已下载字节数 / 码率"估，截断文件的时长会偏小。
+bool mp3HasFrameCountHeader(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return true;   // 读不了就当准确：宁可不缩放，也不能把对的时长放大
+
+    // ID3v2 标签可能内嵌封面、远大于一个探测块：先按标签头里的长度跳到标签末尾，
+    // 再读帧头区域（只读开头 64KB 的话，大标签会被误判成"读不到帧头"）
+    const QByteArray tagHead = file.read(10);
+    if (!file.seek(id3v2TagBytes(reinterpret_cast<const uchar *>(tagHead.constData()),
+                                 int(tagHead.size())))) {
+        return true;
+    }
+    const QByteArray head = file.read(64 * 1024);
+    const auto *b = reinterpret_cast<const uchar *>(head.constData());
+    int offset = 0;
+    while (offset < head.size() && b[offset] == 0)
+        ++offset;      // 跳过补零的填充
+    if (offset + 40 > head.size())
+        return true;
+    const uchar h1 = b[offset + 1], h3 = b[offset + 3];
+    const bool mpeg1 = ((h1 >> 3) & 3) == 3;
+    const bool mono = ((h3 >> 6) & 3) == 3;
+    const int sideInfo = mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17);
+    return memcmp(b + offset + 4 + sideInfo, "Xing", 4) == 0
+           || memcmp(b + offset + 4 + sideInfo, "Info", 4) == 0
+           || memcmp(b + offset + 4 + 32, "VBRI", 4) == 0;
+}
+
+} // namespace
+
 FfmpegDecoder::FfmpegDecoder() = default;
 
 FfmpegDecoder::~FfmpegDecoder()
@@ -122,6 +271,12 @@ bool FfmpegDecoder::open(const QString &pathOrUrl, QString *error, const QByteAr
     }
     m_fmt->interrupt_callback.callback = &FfmpegDecoder::interruptCallback;
     m_fmt->interrupt_callback.opaque = this;
+
+    // 仍在增长的文件走自定义 IO（见 GrowingFile）；open 失败时 close() 会连带释放
+    if (m_feedingProbe && !openGrowingFile(pathOrUrl, error)) {
+        close();
+        return false;
+    }
 
     AVDictionary *opts = nullptr;
     // B 站 CDN 校验 Referer/UA，非浏览器 UA 会被拒
@@ -217,19 +372,7 @@ bool FfmpegDecoder::open(const QString &pathOrUrl, QString *error, const QByteAr
     else if (stream->duration > 0)
         m_meta.durationMs = qint64(stream->duration * av_q2d(stream->time_base) * 1000.0);
 
-    // 渐进式下载（.part 文件）的时长校准：供数期间文件不完整，上面算出的时长往往偏小，
-    // 需用引擎侧已知的"外部真值"修正。expectedDurationMs 来自在线 API，最可信，优先于缩放。
-    if (m_expectedDurationMs > 0) {
-        m_meta.durationMs = m_expectedDurationMs;
-    } else if (m_expectedTotalBytes > 0 && m_meta.durationMs > 0
-               && m_codecCtx->codec_id == AV_CODEC_ID_MP3) {
-        // MP3 无全局头，时长 ≈ 文件大小/比特率，与大小成正比，按总字节数等比放大即可还原；
-        // flac 的时长在 STREAMINFO 头、wav 的在头部字段里，本就是真实值，不可缩放，故仅限 mp3。
-        const qint64 actualBytes = avio_size(m_fmt->pb);
-        if (actualBytes > 0 && m_expectedTotalBytes > actualBytes)
-            m_meta.durationMs = qint64(double(m_meta.durationMs)
-                                       * double(m_expectedTotalBytes) / double(actualBytes));
-    }
+    calibrateDuration();
 
     AVDictionary *meta = stream->metadata;
     m_meta.tagTitle = dictValue(meta, "title");
@@ -308,6 +451,76 @@ void FfmpegDecoder::setFeedingProbe(std::function<bool()> probe)
     m_feedingProbe = std::move(probe);
 }
 
+void FfmpegDecoder::setStallCallback(std::function<void(bool)> onStall)
+{
+    m_stallCallback = std::move(onStall);
+}
+
+bool FfmpegDecoder::openGrowingFile(const QString &path, QString *error)
+{
+    m_grow = std::make_unique<GrowingFile>();
+    m_grow->file.setFileName(path);
+    if (!m_grow->file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("无法打开缓存文件：%1").arg(m_grow->file.errorString());
+        m_grow.reset();
+        return false;
+    }
+    m_grow->feeding = m_feedingProbe;
+    m_grow->onStall = m_stallCallback;
+    m_grow->abort = &m_abort;
+
+    auto *buffer = static_cast<unsigned char *>(av_malloc(kAvioBufferSize));
+    m_avio = avio_alloc_context(buffer, kAvioBufferSize, 0, m_grow.get(), &growingRead, nullptr,
+                                &growingSeek);
+    if (!m_avio) {
+        av_free(buffer);
+        m_grow.reset();
+        if (error)
+            *error = QStringLiteral("无法分配音频 IO 上下文");
+        return false;
+    }
+    m_fmt->pb = m_avio;
+    return true;
+}
+
+void FfmpegDecoder::closeGrowingFile()
+{
+    if (m_avio) {
+        av_freep(&m_avio->buffer);   // avio_context_free 不负责调用方提供的缓冲区
+        avio_context_free(&m_avio);
+    }
+    m_grow.reset();
+}
+
+// 仍在下载的文件只有一部分落盘，按文件大小估出来的时长会偏小。只有"时长本来就靠文件大小
+// 估"的格式才按比例放大；时长写在文件头里的格式本就准确，放大反而出错。
+void FfmpegDecoder::calibrateDuration()
+{
+    if (m_expectedDurationMs > 0) {
+        m_meta.durationMs = m_expectedDurationMs;
+        return;
+    }
+    if (!m_grow || m_expectedTotalBytes <= 0 || m_meta.durationMs <= 0)
+        return;
+
+    const bool wav = m_fmt->iformat && qstrncmp(m_fmt->iformat->name, "wav", 3) == 0;
+    const bool rawMp3 = m_codecCtx->codec_id == AV_CODEC_ID_MP3
+                        && !mp3HasFrameCountHeader(m_grow->file.fileName());
+    if (!wav && !rawMp3)
+        return;
+
+    const int64_t actualBytes = avio_size(m_fmt->pb);
+    // ID3 标签（常内嵌封面）不是音频：FFmpeg 的估时只按标签之后的字节算，折算比例也得把它排除，
+    // 否则大标签会让时长被严重低估
+    const qint64 tagBytes = rawMp3 ? id3v2TagBytes(m_grow->file.fileName()) : 0;
+    if (actualBytes > tagBytes && m_expectedTotalBytes > actualBytes) {
+        m_meta.durationMs = qRound(double(m_meta.durationMs)
+                                   * double(m_expectedTotalBytes - tagBytes)
+                                   / double(actualBytes - tagBytes));
+    }
+}
+
 void FfmpegDecoder::setExpectedDurationMs(qint64 ms)
 {
     m_expectedDurationMs = ms;
@@ -330,6 +543,7 @@ void FfmpegDecoder::close()
         avcodec_free_context(&m_codecCtx);
     if (m_fmt)
         avformat_close_input(&m_fmt);
+    closeGrowingFile();   // 必须在 avformat_close_input 之后：它不负责释放自定义 IO
     m_streamIndex = -1;
     m_stage.clear();
     m_stageFrames = m_stageOffset = 0;
@@ -404,30 +618,7 @@ int FfmpegDecoder::decodeNextFrame()
         if (ret == AVERROR(EAGAIN)) {
             if (m_eof)
                 return 0;
-            // 读前记录位置：撞上 EOF 后用同位置 seek 复位 AVIOContext 的 reached_eof，
-            // 之后的 av_read_frame 才会真正重试而不是立即再报 EOF（官方认可的惯用法）
-            const qint64 readPos = avio_tell(m_fmt->pb);
-            int read = av_read_frame(m_fmt, m_pkt);
-            // 渐进式下载：.part 文件被下载线程持续追加，av_read_frame 会先于数据到达读到
-            // AVERROR_EOF。文件仍在增长时 EOF 只能"等待"而非终止——否则 decodeLoop 会把它
-            // 当成自然播完而误切歌。probe 为空或返回 false 时保持原有 EOF 语义不变。
-            if (read == AVERROR_EOF && m_feedingProbe && m_feedingProbe()) {
-                const auto waitStart = std::chrono::steady_clock::now();
-                for (;;) {
-                    if (m_abort.load(std::memory_order_relaxed))
-                        break; // 设备重建/切歌：立即退出等待，按自然 EOF 收尾
-                    if (!m_feedingProbe())
-                        break; // 下载已结束：这就是真 EOF
-                    if (std::chrono::steady_clock::now() - waitStart
-                        > std::chrono::seconds(15))
-                        break; // 兜底：文件迟迟不增长，按自然 EOF 收尾，避免解码线程永久卡死
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    avio_seek(m_fmt->pb, readPos, SEEK_SET);
-                    read = av_read_frame(m_fmt, m_pkt);
-                    if (read != AVERROR_EOF)
-                        break; // 读到数据或真实错误码，交回下方原有逻辑处理
-                }
-            }
+            const int read = av_read_frame(m_fmt, m_pkt);
             if (read >= 0) {
                 if (m_pkt->stream_index == m_streamIndex)
                     avcodec_send_packet(m_codecCtx, m_pkt);

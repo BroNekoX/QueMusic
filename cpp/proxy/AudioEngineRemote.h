@@ -65,6 +65,10 @@ public:
     void applyDsp(const QCborMap &payload);
 
 private:
+    // 进度是否正在推进：播放中、源已就绪、且不在加载/缓冲。这些状态下 Daemon 汇报的位置是冻结的，
+    // 此时不得再按时间插值——否则进度会跑过头，再被下一次（250ms 一次的）汇报拉回来
+    bool positionAdvancing() const;
+
     void onEventReceived(const QString &event, const QCborMap &payload);
     void onIpcDisconnected();
     void onInterpolationTick();

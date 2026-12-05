@@ -563,7 +563,7 @@ bool PlaybackRpcHandler::handlePlaybackRequest(QLocalSocket *client, qint64 id,
                                    : params.value(QStringLiteral("op")).toString();
         if (action == QLatin1String("usage")) {
             // 目录扫描脏读无妨，仅用于设置页展示占用
-            respondOk(client, id, {{QStringLiteral("usageBytes"), cache->totalBytes()}});
+            respondOk(client, id, {{QStringLiteral("usageBytes"), cache->cacheUsageBytes()}});
         } else if (action == QLatin1String("clear")) {
             cache->clearCache();
             respondOk(client, id, {{QStringLiteral("ok"), true}});

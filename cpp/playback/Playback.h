@@ -170,12 +170,27 @@ private:
     void openLocal(const QueueTrack &track, const QString &localPath);
     void openOnline(const QueueTrack &track);
     void openWebDav(const QueueTrack &track);
-    // 归还当前在线流缓存会话并清引擎提示（切歌/关开关时的统一清理点）
+    using StartSourceFn = std::function<void(const QUrl &source, const QVariantMap &headers)>;
+    // 在线音乐缓存是否参与起播（daemon/单进程侧且有 manager 且开关已开）
+    bool streamCacheActive() const;
+    // 归还当前曲目的流缓存会话并清引擎提示（每次切歌的统一清理点）
     void releaseStreamSession();
-    // 经流缓存起播一个在线 URL：Direct/Streamed/WaitForComplete 三策略 + 失败回退直连。
-    // start(source, headers) 是真正起播的动作（本地文件或回退的直连 URL），由调用方按现场状态定义
-    void openStreamSession(const QUrl &remoteUrl, const QVariantMap &headers,
-                           const std::function<void(const QUrl &source, const QVariantMap &headers)> &start);
+    // 经流缓存起播一个在线地址：会话就绪后 start(本地缓存文件, {})；失败或迟迟不就绪则
+    // start(原地址, 原 headers) 回退直连。start 是真正起播的动作，由调用方按现场状态定义
+    void openStreamSession(const QUrl &remoteUrl, const QVariantMap &headers, const QString &cacheKey,
+                           const StartSourceFn &start);
+    // WebDAV 音频落地到 WebDavCache：audioPath 非空 = 流缓存已下完，直接收编；为空 = 直连播放，后台下载
+    void adoptWebDavAudio(const QString &url, const QString &audioPath, const QString &auth,
+                          const QString &lyricsUrl, const QString &coverUrl);
+    // 回调仍属于当前曲目的会话？（切歌后会话对象可能被复用，靠代数 + 当前指针 + 曲目 hash 三重甄别）
+    bool isCurrentStreamSession(int gen, const QString &hash,
+                                const QPointer<StreamCacheSession> &guard) const;
+    // 放弃当前会话改走直连：未起播从头播，已起播则从当前位置续播
+    void fallbackFromStreamSession(bool discardCache = false);
+    // 提前把下一首下进缓存（不注册无缝切换）；keepKey 是仍需保留的预热键
+    void warmStreamSession(const QString &url, const QString &hash, int source);
+    void releaseWarmStreamSession(const QString &keepKey = QString());
+    static QString streamCacheKeyFor(const QString &hash, int source);
     void prepareNext();
     void onTrackAdvanced();
     void adoptAuto(int index, const QString &path);
@@ -214,11 +229,23 @@ private:
     PlaybackCursor m_cursor;
     CoverHelper *m_cover = nullptr;
     QPointer<MusicApiService> m_api;
-    // 在线流缓存（daemon/单进程侧）；m_streamSession 为当前曲目的活跃会话（QPointer 防悬挂），
-    // m_streamSessionGen 每次新会话递增，供 ready/failed 回调丢弃切歌竞态下的过期事件
+    // 在线流缓存（daemon/单进程侧）
     StreamCacheManager *m_streamCache = nullptr;
+    struct StreamStart {
+        QUrl remoteUrl;
+        QVariantMap headers;
+        StartSourceFn start;
+    };
+    // 当前曲目的会话：QPointer 防悬挂；代数每次新会话递增，供回调丢弃切歌竞态下的过期事件
     QPointer<StreamCacheSession> m_streamSession;
+    QString m_streamSessionKey;
     int m_streamSessionGen = 0;
+    bool m_streamSessionStarted = false;   // 新歌已经通过本地缓存文件起播
+    StreamStart m_streamStart;             // 回退直连所需的原始地址 / 头 / 起播动作
+    QTimer m_streamStartTimer;             // 起播看门狗：迟迟不就绪就回退直连
+    // 下一首的预热会话：提前下进缓存，播完切过去时直接命中
+    QPointer<StreamCacheSession> m_warmSession;
+    QString m_warmKey;
     inline static Playback *s_instance = nullptr;
 
     QTimer m_sleepTimer;

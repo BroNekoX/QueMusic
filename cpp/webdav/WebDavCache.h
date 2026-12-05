@@ -41,6 +41,10 @@ public:
     Q_INVOKABLE void cache(const QString &url, const QString &authHeader,
                            const QString &lyricsUrl = QString(),
                            const QString &coverUrl = QString());
+    // 音频已经由「在线音乐缓存」下完（audioPath 是下完的本地文件）：不再下载，直接把文件收编为
+    // 本缓存的落地文件，歌词/封面照常取。落地后的效果与 cache() 相同（发 cached）
+    void adoptAudio(const QString &url, const QString &audioPath, const QString &authHeader,
+                    const QString &lyricsUrl = QString(), const QString &coverUrl = QString());
 
 signals:
     void cached(const QString &url, const QString &localPath);
@@ -53,6 +57,7 @@ private:
         QString audioName;
         QString lyricsUrl;
         QString coverUrl;
+        QString localAudio;       // 非空：音频不从网络下，从这个本地文件复制
         int step = 0;             // 0 音频 / 1 同名歌词 / 2 封面
     };
 

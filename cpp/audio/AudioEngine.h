@@ -236,6 +236,8 @@ public:
     // 渐进式下载提示：下次 setSource 消费一次（一次性，不清零会被下一源复用，调用方每源必须显式设置含清零）
     void setStreamingHints(qint64 expectedDurationMs, qint64 expectedTotalBytes,
                            std::function<bool()> feedingProbe);
+    // 切歌占位：静音、进加载态，直到下一次 setSource。源与进度按"还没开始"处理（进度归零、
+    // 时长未知），期间 play()/seek() 不会去动上一首。等播放地址、等在线缓存就绪时用
     void beginLoading();
 
     Q_INVOKABLE void fadeTo(qreal target, int ms);
@@ -325,6 +327,7 @@ private:
     void beginGeneration(qint64 baseMs);
     void applyPendingParams();
     void reconfigureOutput();
+    void updateBuffering();
     int decodeRateFor(int deviceRate) const;
     void postToOutput(std::function<void()> fn);
     void invokeOnOutputSync(std::function<void()> fn);

@@ -17,32 +17,38 @@
 #include <QCryptographicHash>
 #include <QtEndian>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
 
-constexpr qint64 kProbeChunkBytes = 64 * 1024;   // 探测头/尾各取 64KB
-constexpr qint64 kReadyGateBytes = 512 * 1024;   // Streamed 起播门控：已下载 ≥ 512KB
+constexpr qint64 kProbeChunkBytes = 64 * 1024;   // 探测取文件头 64KB
+constexpr qint64 kReadyGateBytes = 512 * 1024;   // Streamed 起播门控：已下载 >= 512KB
+constexpr qint64 kReadyGateMinBytes = 128 * 1024; // 慢网兜底：等满 kReadyGateMaxWaitMs 后有这些就先起播
+constexpr int kReadyGateMaxWaitMs = 2500;
 constexpr int kFetchTimeoutMs = 15000;           // 传输超时（无数据交换才计时，长歌不受影响）
 constexpr int kProbeTimeoutMs = 8000;            // 探测小请求快速失败，尽快回退乐观流式
 constexpr int kProgressIntervalMs = 500;         // progressed 节流间隔
+constexpr int kRetryDelaysMs[] = {1000, 2000, 4000};   // 已起播会话断线后的续传退避
 
 // 与 MvProxy / DownloadManager 一致的浏览器 UA：不少音频 CDN 缺 UA 直接 403
 const char kBrowserUa[] =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-// URL → 稳定缓存键：FullyEncoded 字符串的 sha1（与项目其它缓存命名同风格）
-QString cacheKeyFor(const QUrl &url)
+// 缓存键：调用方给了歌曲身份就用身份（在线播放 URL 带签名/时间戳，每次都不同），否则用 URL
+QString cacheKeyFor(const QUrl &url, const QString &identity)
 {
-    const QByteArray seed = url.toString(QUrl::FullyEncoded).toUtf8();
+    const QByteArray seed = identity.isEmpty()
+                                ? "url:" + url.toString(QUrl::FullyEncoded).toUtf8()
+                                : "id:" + identity.toUtf8();
     return QString::fromLatin1(QCryptographicHash::hash(seed, QCryptographicHash::Sha1).toHex());
 }
 
 // 扩展名取 URL 路径后缀；拿不到 / 非法 / 与 .part 命名冲突时用 "bin"
 QString extensionFor(const QUrl &url)
 {
-    QString ext = QFileInfo(QUrl(url).path()).suffix().toLower();
+    QString ext = QFileInfo(url.path()).suffix().toLower();
     if (ext.size() > 8)
         ext.truncate(8);
     for (const QChar c : ext) {
@@ -55,13 +61,12 @@ QString extensionFor(const QUrl &url)
 }
 
 struct CachePaths {
-    QString partPath;   // <cacheDir>/<sha1>.part（下载中）
-    QString finalPath;  // <cacheDir>/<sha1>.<ext>（转正后）
+    QString partPath;   // <cacheDir>/<key>.part（下载中）
+    QString finalPath;  // <cacheDir>/<key>.<ext>（转正后）
 };
 
-CachePaths pathsFor(const QString &cacheDir, const QUrl &url)
+CachePaths pathsFor(const QString &cacheDir, const QUrl &url, const QString &key)
 {
-    const QString key = cacheKeyFor(url);
     return { cacheDir + QLatin1Char('/') + key + QStringLiteral(".part"),
              cacheDir + QLatin1Char('/') + key + QLatin1Char('.') + extensionFor(url) };
 }
@@ -73,7 +78,7 @@ qint64 totalFromContentRange(const QByteArray &value)
     if (slash < 0)
         return -1;
     const QByteArray total = value.mid(slash + 1).trimmed();
-    if (total == '*')
+    if (total == '*' || total.isEmpty())
         return -1;
     return total.toLongLong();
 }
@@ -86,6 +91,11 @@ qint64 startFromContentRange(const QByteArray &value)
     if (space < 0 || dash < 0)
         return -1;
     return value.mid(space + 1, dash - space - 1).trimmed().toLongLong();
+}
+
+int httpStatusOf(const QNetworkReply *reply)
+{
+    return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 }
 
 // MP4/M4A/MOV（ftyp 容器）顶层 box 顺序：moov 出现在 mdat 之前才算 faststart 可流式。
@@ -104,14 +114,16 @@ bool headHasMoovBeforeMdat(const QByteArray &head)
             return true;    // moov 在 mdat 之前：faststart
         if (type == "mdat")
             return false;   // mdat 在前：moov 在文件尾
-        if (boxSize < 8 || boxSize == 0)
-            return false;   // 结构异常 / 延伸到文件尾：不确定
+        if (boxSize < 8)
+            return false;   // 结构异常：不确定
         offset += boxSize;
     }
     return false;           // 头块内没走完顶层 box：不确定
 }
 
 } // namespace
+
+// ---------------------------------------------------------------- session
 
 StreamCacheSession::StreamCacheSession(StreamCacheManager *manager, const QUrl &url,
                                        const QString &key, const QString &partPath,
@@ -123,62 +135,28 @@ StreamCacheSession::StreamCacheSession(StreamCacheManager *manager, const QUrl &
     , m_partPath(partPath)
     , m_finalPath(finalPath)
 {
-}
-
-StreamCacheSession::Strategy StreamCacheSession::strategy() const
-{
-    return m_strategy;
-}
-
-QString StreamCacheSession::localPath() const
-{
-    return m_localPath;
-}
-
-bool StreamCacheSession::complete() const
-{
-    return m_complete;
-}
-
-qint64 StreamCacheSession::downloadedBytes() const
-{
-    return m_bytes;
-}
-
-qint64 StreamCacheSession::totalBytes() const
-{
-    return m_totalBytes;
-}
-
-bool StreamCacheSession::isFeeding() const
-{
-    return !m_complete && !m_failed && !m_stopped;
+    m_retryTimer.setSingleShot(true);
+    connect(&m_retryTimer, &QTimer::timeout, this, &StreamCacheSession::onFetchRetry);
 }
 
 void StreamCacheSession::start(const QVariantMap &headers)
 {
     m_headers = headers;
-    startProbeHead();
+    startProbe();
 }
 
-void StreamCacheSession::resumeAfterPause()
+void StreamCacheSession::resumeAfterRelease()
 {
-    if (m_complete || m_failed || !m_stopped || networkActive())
+    if (m_complete || m_failed || !m_stopped)
         return;
-    m_stopped = false;
-    emit progressed();   // feeding 恢复 true
+    m_stopped.store(false, std::memory_order_release);
     switch (m_phase) {
-    case Phase::ProbeHead:
-        startProbeHead();
+    case Phase::Probe:
+        startProbe();
         break;
-    case Phase::ProbeTail:
-        startProbeTail();
-        break;
-    case Phase::Fetch:
+    case Phase::Download:
         // 以磁盘上 .part 的现状为续传基线（暂停期间可能被 clearCache 删掉）
-        m_resumeBase = m_rangeOk && QFileInfo::exists(m_partPath)
-                           ? qMax<qint64>(0, QFileInfo(m_partPath).size())
-                           : 0;
+        m_resumeBase = m_rangeOk ? partSize() : 0;
         m_bytes = m_resumeBase;
         m_fetchValidated = false;
         startFetch();
@@ -186,28 +164,40 @@ void StreamCacheSession::resumeAfterPause()
     case Phase::Done:
         break;
     }
+    emit progressed();   // feeding 恢复 true
 }
 
 void StreamCacheSession::handleReleased()
 {
-    // 引用归零：停网络保数据（.part 留着下次续传），已完成的补转正
-    abortProbeQuietly();
-    abortFetchQuietly();
+    m_retryTimer.stop();
+    abortProbe();
+    abortFetch();
     closePartFile();
-    if (m_complete && !m_finalized)
-        tryFinalize();   // Streamed 完成但转正被解码器占用（Windows）时，此刻通常已放手
-    if (!m_complete && !m_failed) {
-        m_stopped = true;
-        emit progressed();   // feeding → false 的属性通知
+    if (m_complete.load() && !m_finalized)
+        tryFinalize();   // 边下边播期间 .part 交给了解码器，改名推迟到此刻
+    if (!m_complete.load() && !m_failed.load()) {
+        m_stopped.store(true, std::memory_order_release);
+        emit progressed();   // feeding → false
     }
     m_manager->onSessionSettled();   // clearCache 可能欠着这个会话的文件
 }
 
-void StreamCacheSession::startProbeHead()
+qint64 StreamCacheSession::partSize() const
 {
-    m_phase = Phase::ProbeHead;
+    const QFileInfo info(m_partPath);
+    return info.exists() ? qMax<qint64>(0, info.size()) : 0;
+}
+
+// ---------------------------------------------------------------- 探测
+
+void StreamCacheSession::startProbe()
+{
+    m_phase = Phase::Probe;
     m_probeBuf.clear();
     m_probeHead.clear();
+    m_probeStatus = 0;
+    m_probeContentLength = -1;
+    m_probeContentRange.clear();
     m_rangeOk = false;
 
     QNetworkRequest request(m_url);
@@ -220,28 +210,6 @@ void StreamCacheSession::startProbeHead()
     connect(m_probeReply, &QNetworkReply::finished, this, &StreamCacheSession::onProbeFinished);
 }
 
-void StreamCacheSession::startProbeTail()
-{
-    m_phase = Phase::ProbeTail;
-    m_probeBuf.clear();
-
-    QNetworkRequest request(m_url);
-    applyRequestHeaders(request);
-    request.setRawHeader("Range", "bytes=" + QByteArray::number(m_totalBytes - kProbeChunkBytes)
-                                      + '-' + QByteArray::number(m_totalBytes - 1));
-    request.setTransferTimeout(kProbeTimeoutMs);
-    m_probeReply = m_manager->nam()->get(request);
-    connect(m_probeReply, &QNetworkReply::readyRead, this, &StreamCacheSession::onProbeReadyRead);
-    connect(m_probeReply, &QNetworkReply::finished, this, &StreamCacheSession::onProbeFinished);
-}
-
-void StreamCacheSession::captureProbeMeta(QNetworkReply *reply)
-{
-    m_probeStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    m_probeContentLength = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
-    m_probeContentRange = reply->rawHeader(QByteArrayLiteral("Content-Range"));
-}
-
 void StreamCacheSession::onProbeReadyRead()
 {
     auto *reply = qobject_cast<QNetworkReply *>(sender());
@@ -250,8 +218,10 @@ void StreamCacheSession::onProbeReadyRead()
     m_probeBuf += reply->readAll();
     // 服务器无视 Range 回 200 全量时及时掐断，别把整首歌灌进内存
     if (m_probeBuf.size() > kProbeChunkBytes) {
-        captureProbeMeta(reply);
-        completeProbeStage(/*hadError=*/false);
+        m_probeStatus = httpStatusOf(reply);
+        m_probeContentLength = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+        m_probeContentRange = reply->rawHeader(QByteArrayLiteral("Content-Range"));
+        finishProbe(false);
     }
 }
 
@@ -260,15 +230,15 @@ void StreamCacheSession::onProbeFinished()
     auto *reply = qobject_cast<QNetworkReply *>(sender());
     if (!reply || reply != m_probeReply)
         return;
-    captureProbeMeta(reply);
-    completeProbeStage(reply->error() != QNetworkReply::NoError);
+    m_probeStatus = httpStatusOf(reply);
+    m_probeContentLength = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+    m_probeContentRange = reply->rawHeader(QByteArrayLiteral("Content-Range"));
+    finishProbe(reply->error() != QNetworkReply::NoError && m_probeStatus != 200);
 }
 
-void StreamCacheSession::completeProbeStage(bool hadError)
+void StreamCacheSession::finishProbe(bool networkError)
 {
     const QByteArray data = m_probeBuf.left(kProbeChunkBytes);
-    const int status = m_probeStatus;
-    const bool rangeOk = !hadError && status == 206;
     if (QNetworkReply *reply = std::exchange(m_probeReply, nullptr)) {
         reply->disconnect(this);   // 先断回调再 abort，避免残余 finished 串进来
         if (reply->isRunning())
@@ -276,89 +246,67 @@ void StreamCacheSession::completeProbeStage(bool hadError)
         reply->deleteLater();
     }
     m_probeBuf.clear();
+    if (m_stopped || m_failed)
+        return;   // 归还 / 失败期间掐断后的残余回调
 
-    if (m_phase == Phase::ProbeHead) {
-        m_phase = Phase::ProbeTail;
-        if (hadError || status == 0) {
-            // 探测失败（网络错 / 无 Range 支持）：按规格走乐观 Streamed，不带探测结论
-            m_rangeOk = false;
-            m_totalBytes = -1;
-            m_probeHead.clear();
-        } else {
-            m_rangeOk = rangeOk;
-            // 206 时 Content-Length 是段长，全量大小从 Content-Range 解出
-            m_totalBytes = rangeOk ? totalFromContentRange(m_probeContentRange)
-                                   : (status == 200 ? m_probeContentLength : -1);
-            m_probeHead = data;
-        }
-        if (m_rangeOk && m_totalBytes > kProbeChunkBytes) {
-            startProbeTail();
-            return;
-        }
-    } else if (m_phase == Phase::ProbeTail) {
-        m_phase = Phase::Fetch;
-        if (!hadError && rangeOk) {
-            // 判定只依赖头块（尾块见 moov 或不确定都归 WaitForComplete），
-            // 尾块按规格取回，这里只留一条日志供排查
-            qDebug() << "[stream-cache] 尾块含 moov:" << data.contains("moov")
-                     << m_url.toString(QUrl::FullyEncoded);
-        }
-    } else {
-        return;   // 已被 release / failSession 掐断的残余回调
+    m_rangeOk = !networkError && m_probeStatus == 206;
+    m_probeHead = (m_probeStatus == 206 || m_probeStatus == 200) ? data : QByteArray();
+    if (m_probeStatus == 404 || m_probeStatus == 403 || m_probeStatus == 401) {
+        // 地址已过期 / 无权限：重下也没用，直接失败让调用方回退直连
+        failSession(QStringLiteral("HTTP %1").arg(m_probeStatus));
+        return;
     }
-    decideStrategyAndStartFetch();
+    // 206 时 Content-Length 是段长，全量大小从 Content-Range 解出
+    m_totalBytes = m_rangeOk ? totalFromContentRange(m_probeContentRange)
+                             : (m_probeStatus == 200 ? m_probeContentLength : -1);
+    decideStrategyAndFetch();
 }
 
-void StreamCacheSession::decideStrategyAndStartFetch()
+void StreamCacheSession::decideStrategyAndFetch()
 {
-    // 策略判定：探测失败（m_rangeOk=false）按非 ftyp 处理 → 乐观 Streamed
-    if (m_rangeOk && m_probeHead.size() >= 8
-        && m_probeHead.mid(4, 4) == QByteArrayLiteral("ftyp")) {
-        m_strategy = headHasMoovBeforeMdat(m_probeHead) ? Strategy::Streamed
-                                                        : Strategy::WaitForComplete;
-    } else {
+    // 探测失败（网络错 / 无 Range 支持）按非 ftyp 处理 → 乐观 Streamed
+    if (m_rangeOk && m_probeHead.size() >= 8 && m_probeHead.mid(4, 4) == QByteArrayLiteral("ftyp"))
+        m_strategy = headHasMoovBeforeMdat(m_probeHead) ? Strategy::Streamed : Strategy::WaitForComplete;
+    else
         m_strategy = Strategy::Streamed;
-    }
-    emit strategyChanged();
 
     // .part 续传基线：只有探测确认 Range 支持（206）后才可信，否则重下
-    qint64 partSize = QFileInfo::exists(m_partPath)
-                          ? qMax<qint64>(0, QFileInfo(m_partPath).size())
-                          : 0;
-    if (m_totalBytes > 0 && partSize > m_totalBytes) {
+    qint64 size = partSize();
+    if (m_totalBytes > 0 && size > m_totalBytes) {
         QFile::remove(m_partPath);   // 远端文件变了：残段作废
-        partSize = 0;
-    } else if (m_totalBytes > 0 && partSize == m_totalBytes) {
-        // 上次其实已下载完整（进程退出残留）：直接转正当完整命中
-        if (tryFinalize()) {
-            initDirect(m_totalBytes);
-            emit ready();
-            emit completed();
-            return;
-        }
-        QFile::remove(m_partPath);   // 转正失败就重下
-        partSize = 0;
+        size = 0;
+    } else if (m_totalBytes > 0 && size == m_totalBytes && tryFinalize()) {
+        // 上次已下载完整、只差转正（进程退出残留）：当完整命中处理
+        initDirect(m_totalBytes);
+        QMetaObject::invokeMethod(this, [this] { emitReady(); emit completed(); },
+                                  Qt::QueuedConnection);
+        return;
     }
     if (!m_rangeOk)
-        partSize = 0;   // 无法续传：重下（打开时 truncate）
+        size = 0;
 
-    m_resumeBase = partSize;
-    m_bytes = partSize;
-    m_phase = Phase::Fetch;
-    emit totalBytesChanged();
-    emit progressed();   // fetch 已启动：消费方此时可重新检查 localPath / feeding
+    m_resumeBase = size;
+    m_bytes = size;
+    m_phase = Phase::Download;
+    if (m_strategy == Strategy::Streamed && !m_finalized)
+        m_localPath = m_partPath;   // 边下边播：解码器从头到尾读的就是这个 .part
+    m_fetchClock.start();
     startFetch();
+    emit progressed();
 }
+
+// ---------------------------------------------------------------- 下载
 
 void StreamCacheSession::startFetch()
 {
-    if (m_fetchReply || m_failed)
+    if (m_fetchReply || m_failed || m_stopped)
         return;
     const bool resume = m_resumeBase > 0;
+    closePartFile();
     m_partFile = new QFile(m_partPath, this);
     if (!m_partFile->open(resume ? QIODevice::WriteOnly | QIODevice::Append
                                  : QIODevice::WriteOnly | QIODevice::Truncate)) {
-        failSession(QStringLiteral("无法打开缓存文件：%1").arg(m_partFile->errorString()));
+        failSession(QStringLiteral("无法写入缓存文件：%1").arg(m_partFile->errorString()));
         return;
     }
 
@@ -368,33 +316,31 @@ void StreamCacheSession::startFetch()
         request.setRawHeader("Range",
                              "bytes=" + QByteArray::number(m_resumeBase) + QByteArrayLiteral("-"));
     request.setTransferTimeout(kFetchTimeoutMs);   // 无数据交换超时，卡死的 CDN 不至于挂死会话
+    m_fetchValidated = false;
     m_fetchReply = m_manager->nam()->get(request);
     connect(m_fetchReply, &QNetworkReply::readyRead, this, &StreamCacheSession::onFetchReadyRead);
     connect(m_fetchReply, &QNetworkReply::finished, this, &StreamCacheSession::onFetchFinished);
 }
 
-// 续传响应异常（起点对不上 / 416 被拒）时掐断后从头重下；只补试一次。
-// 返回 false 表示调用方应立即返回，不再写当前响应。
-bool StreamCacheSession::restartFetchFromScratch()
+// 断线重试：从 .part 现状续传
+void StreamCacheSession::onFetchRetry()
 {
-    abortFetchQuietly();
-    if (m_fetchRestarted) {
-        failSession(QStringLiteral("服务器未按请求范围返回数据"));
-        return false;
-    }
-    m_fetchRestarted = true;
-    m_resumeBase = 0;
-    m_bytes = 0;
-    m_fetchValidated = false;
-    closePartFile();
+    if (m_stopped || m_failed || m_complete || m_fetchReply)
+        return;
+    m_resumeBase = m_rangeOk ? partSize() : 0;
+    m_bytes = m_resumeBase;
     startFetch();
-    return false;
 }
 
 // 首包校验：全新下载直接放行；续传时 200 = 服务器无视 Range（响应体是全量内容，
-// 就地截断从 0 写）；206 = 校验 Content-Range 起点；其余（416 等）从头重下。
+// 就地截断从 0 写）；206 = 校验 Content-Range 起点；其余（416 等）从头重下，只补试一次。
+// 返回 false 表示调用方应立即返回，不再写当前响应。
 bool StreamCacheSession::validateFetchResponse(int status, const QByteArray &contentRange)
 {
+    if (status == 404 || status == 403 || status == 401) {
+        failSession(QStringLiteral("HTTP %1").arg(status));
+        return false;
+    }
     if (m_resumeBase <= 0)
         return true;
     if (status == 200) {
@@ -408,7 +354,18 @@ bool StreamCacheSession::validateFetchResponse(int status, const QByteArray &con
         if (start < 0 || start == m_resumeBase)
             return true;   // 起点吻合（或服务器没回 Content-Range，信 206）
     }
-    return restartFetchFromScratch();
+    // 起点对不上 / 416：掐断后从头重下
+    abortFetch();
+    if (m_fetchRestarted) {
+        failSession(QStringLiteral("服务器未按请求范围返回数据"));
+        return false;
+    }
+    m_fetchRestarted = true;
+    m_resumeBase = 0;
+    m_bytes = 0;
+    closePartFile();
+    startFetch();
+    return false;
 }
 
 void StreamCacheSession::onFetchReadyRead()
@@ -419,9 +376,8 @@ void StreamCacheSession::onFetchReadyRead()
 
     if (!m_fetchValidated) {
         m_fetchValidated = true;
-        if (!validateFetchResponse(
-                reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
-                reply->rawHeader(QByteArrayLiteral("Content-Range"))))
+        m_fetchStatus = httpStatusOf(reply);
+        if (!validateFetchResponse(m_fetchStatus, reply->rawHeader(QByteArrayLiteral("Content-Range"))))
             return;
     }
 
@@ -437,11 +393,13 @@ void StreamCacheSession::onFetchReadyRead()
     m_bytes += written;
     m_partFile->flush();   // 解码器从文件系统读 .part，数据必须尽快可见
 
-    // 起播门控：已下载 ≥ 512KB 或已下载完成（仅 Streamed；WaitForComplete 等转正）
-    if (!m_readyEmitted && m_strategy == Strategy::Streamed
-        && (m_bytes >= kReadyGateBytes || (m_totalBytes > 0 && m_bytes >= m_totalBytes))) {
-        m_readyEmitted = true;
-        emit ready();
+    // 起播门控（仅 Streamed；WaitForComplete 等转正）
+    if (!m_readyEmitted && m_strategy == Strategy::Streamed) {
+        const bool whole = m_totalBytes > 0 && m_bytes >= m_totalBytes;
+        if (whole || m_bytes >= kReadyGateBytes
+            || (m_bytes >= kReadyGateMinBytes && m_fetchClock.elapsed() >= kReadyGateMaxWaitMs)) {
+            emitReady();
+        }
     }
     emitProgressedThrottled();
 }
@@ -451,58 +409,76 @@ void StreamCacheSession::onFetchFinished()
     auto *reply = qobject_cast<QNetworkReply *>(sender());
     if (!reply || reply != m_fetchReply)
         return;
-    const auto error = reply->error();
-    const QString errorString = reply->errorString();
+    const int error = int(reply->error());
+    const int status = httpStatusOf(reply);
+    const QString reason = reply->errorString();
     reply->disconnect(this);
     reply->deleteLater();
     m_fetchReply = nullptr;
     closePartFile();
 
-    if (m_stopped || m_failed)   // release 掐断 / failSession 已处理：不再报告
-        return;
+    if (m_stopped || m_failed)
+        return;   // 归还 / 失败时掐断的残余回调
     if (error != QNetworkReply::NoError) {
-        // 一次失败即 failed（Playback 侧会回退直连 http）；.part 保留供下次续传
-        failSession(errorString);
+        handleFetchFailure(error, status, reason);
         return;
     }
     if (m_totalBytes > 0 && m_bytes != m_totalBytes) {
-        failSession(QStringLiteral("下载不完整（%1/%2）").arg(m_bytes).arg(m_totalBytes));
+        handleFetchFailure(QNetworkReply::RemoteHostClosedError, status,
+                           QStringLiteral("下载不完整（%1/%2）").arg(m_bytes).arg(m_totalBytes));
         return;
     }
     finishDownload();
 }
 
+void StreamCacheSession::handleFetchFailure(int networkError, int httpStatus, const QString &reason)
+{
+    Q_UNUSED(networkError)
+    // 已起播的会话遇到临时性故障（断连 / 超时 / 5xx / 不完整）：从 .part 现状续传，有限次退避重试；
+    // 重试间隔里 isFeeding() 保持 true，解码器在前沿等数据而不是报错。
+    // 4xx（地址过期 / 无权限）与尚未起播的会话不重试：直接 failed，调用方回退直连。
+    const bool permanent = httpStatus >= 400 && httpStatus < 500;
+    if (m_readyEmitted && !permanent && m_retryLeft > 0) {
+        const int delay = kRetryDelaysMs[std::size(kRetryDelaysMs) - m_retryLeft];   // 1s → 2s → 4s
+        qWarning() << "[stream-cache] 下载中断，" << delay << "ms 后续传:" << reason;
+        --m_retryLeft;
+        emit progressed();
+        m_retryTimer.start(delay);
+        return;
+    }
+    failSession(reason);
+}
+
 void StreamCacheSession::finishDownload()
 {
-    m_complete = true;
+    m_complete.store(true, std::memory_order_release);
     m_phase = Phase::Done;
-    if (!tryFinalize()) {
+
+    // .part 已经交给解码器（Streamed 起播后）：此刻改名会让还没来得及 open 的解码线程找不到
+    // 文件，转正推迟到引用归还后（Windows 上文件被占用本来也改不了名）。
+    // 尚未交出路径的（WaitForComplete，或小文件没经过门控就下完）现在转正，ready 给出正式路径。
+    if (!m_partHandedOut && !tryFinalize()) {
         if (m_strategy == Strategy::WaitForComplete) {
-            // 等完整播的会话没有转正路径就没有可播文件：按失败上报，Playback 回退直连
-            m_complete = false;
+            // 等完整播的会话没有可播文件：按失败上报，调用方回退直连
+            m_complete.store(false, std::memory_order_release);
             failSession(QStringLiteral("缓存文件转正失败"));
             return;
         }
-        // Streamed：数据已完整落在 .part（Windows 上可能被解码器占用转正不了），
-        // 转正留到 release 归零后再试
     }
-    emit completeChanged();
-    emit progressed();   // feeding → false 的属性通知
-    if (!m_readyEmitted) {
-        m_readyEmitted = true;
-        emit ready();
-    }
+    emit progressed();   // feeding → false
+    emitReady();
     emit completed();
 }
 
 void StreamCacheSession::failSession(const QString &reason)
 {
-    if (m_failed)
+    if (m_failed.load())
         return;
-    m_failed = true;
+    m_failed.store(true, std::memory_order_release);
     m_phase = Phase::Done;
-    abortProbeQuietly();
-    abortFetchQuietly();
+    m_retryTimer.stop();
+    abortProbe();
+    abortFetch();
     closePartFile();
     m_manager->forgetSession(this);   // 失败会话不再复用；下次 obtain 重新探测
     qWarning() << "[stream-cache] 下载失败:" << reason << m_url.toString(QUrl::FullyEncoded);
@@ -510,8 +486,7 @@ void StreamCacheSession::failSession(const QString &reason)
     emit failed(reason);
 }
 
-// .part → <sha1>.<ext>；目标已存在（陈旧缓存）先删。失败不删数据，
-// Streamed 会话留到 release 后再试。
+// .part → <key>.<ext>；目标已存在（陈旧缓存）先删。失败不删数据。
 bool StreamCacheSession::tryFinalize()
 {
     if (m_finalized)
@@ -523,28 +498,31 @@ bool StreamCacheSession::tryFinalize()
         return false;
     }
     m_finalized = true;
-    if (m_localPath != m_finalPath) {
-        m_localPath = m_finalPath;
-        emit localPathChanged();
-    }
+    m_partHandedOut = false;
+    m_localPath = m_finalPath;
     return true;
 }
 
 void StreamCacheSession::initDirect(qint64 fileSize)
 {
     m_strategy = Strategy::Direct;
-    m_complete = true;
+    m_complete.store(true, std::memory_order_release);
     m_finalized = true;
-    m_readyEmitted = true;   // ready()/completed() 由调用方按时机补发（见 obtain）
+    m_partHandedOut = false;
     m_phase = Phase::Done;
     m_localPath = m_finalPath;
     m_totalBytes = fileSize;
     m_bytes = fileSize;
-    emit strategyChanged();
-    emit localPathChanged();
-    emit completeChanged();
-    emit totalBytesChanged();
-    emit progressed();
+}
+
+void StreamCacheSession::emitReady()
+{
+    if (m_localPath == m_partPath)
+        m_partHandedOut = true;
+    if (m_readyEmitted)
+        return;
+    m_readyEmitted = true;
+    emit ready();
 }
 
 void StreamCacheSession::closePartFile()
@@ -555,7 +533,7 @@ void StreamCacheSession::closePartFile()
     }
 }
 
-void StreamCacheSession::abortProbeQuietly()
+void StreamCacheSession::abortProbe()
 {
     if (QNetworkReply *reply = std::exchange(m_probeReply, nullptr)) {
         reply->disconnect(this);   // 与 DownloadManager::abortCurrentDownload 同款：先断回调再 abort
@@ -564,7 +542,7 @@ void StreamCacheSession::abortProbeQuietly()
     }
 }
 
-void StreamCacheSession::abortFetchQuietly()
+void StreamCacheSession::abortFetch()
 {
     if (QNetworkReply *reply = std::exchange(m_fetchReply, nullptr)) {
         reply->disconnect(this);
@@ -598,7 +576,7 @@ void StreamCacheSession::emitProgressedThrottled()
     emit progressed();
 }
 
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------- manager
 
 StreamCacheManager::StreamCacheManager(QObject *parent)
     : QObject(parent)
@@ -622,7 +600,8 @@ void StreamCacheManager::setLimitBytes(qint64 bytes)
     m_limitBytes = bytes;
 }
 
-StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMap &headers)
+StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMap &headers,
+                                               const QString &cacheKey)
 {
     if (url.isEmpty()
         || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))) {
@@ -634,31 +613,34 @@ StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMa
         return nullptr;
     }
 
-    const QString key = cacheKeyFor(url);
+    const QString key = cacheKeyFor(url, cacheKey);
     if (auto it = m_sessions.constFind(key); it != m_sessions.cend()) {
         StreamCacheSession *session = it.value();
         ++session->m_refCount;
-        // 新接入方可能错过历史信号：已就绪 / 已完成的按 queued 补发
+        if (session->m_complete.load() && !session->m_finalized)
+            session->tryFinalize();   // 归还时被解码器占着没改成名的，趁这次补上
+        // 新接入方可能错过历史信号：按 queued 补发，等调用方 connect 完再送达
         if (session->m_readyEmitted)
-            QMetaObject::invokeMethod(session, &StreamCacheSession::ready, Qt::QueuedConnection);
-        if (session->m_complete)
-            QMetaObject::invokeMethod(session, &StreamCacheSession::completed,
+            QMetaObject::invokeMethod(session, [session] { emit session->ready(); },
                                       Qt::QueuedConnection);
-        if (session->m_stopped)
-            session->resumeAfterPause();   // 引用归零被暂停的会话：从当前阶段继续
+        if (session->m_complete.load())
+            QMetaObject::invokeMethod(session, [session] { emit session->completed(); },
+                                      Qt::QueuedConnection);
+        if (session->m_stopped.load())
+            session->resumeAfterRelease();   // 归还时被暂停的会话：从当前阶段继续
         return session;
     }
 
-    const CachePaths paths = pathsFor(m_cacheDir, url);
+    const CachePaths paths = pathsFor(m_cacheDir, url, key);
     // LRU 在建会话前做：本次要用的文件必须先进保护名单
     pruneLru(QSet<QString>{ paths.partPath, paths.finalPath });
 
-    const QFileInfo hitInfo(paths.finalPath);
     auto *session = new StreamCacheSession(this, url, key, paths.partPath, paths.finalPath);
     m_sessions.insert(key, session);
     session->m_refCount = 1;
+    const QFileInfo hitInfo(paths.finalPath);
     if (hitInfo.isFile() && hitInfo.size() > 0) {
-        // 完整命中：直接播本地文件（可离线）
+        // 完整命中：直接播本地文件（可离线）。信号按 queued 补发（调用方还没 connect）
         session->initDirect(hitInfo.size());
         // LRU 按 mtime 淘汰：命中即视为最近使用。setFileTime 需要文件处于打开状态（Qt 文档），
         // 只读文件改不了 mtime 就放弃——LRU 是启发式，脏一次排序无碍正确性
@@ -667,9 +649,8 @@ StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMa
             touched.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
             touched.close();
         }
-        // obtain() 还没返回、监听方还没 connect：信号按 queued 补发
-        QMetaObject::invokeMethod(session, &StreamCacheSession::ready, Qt::QueuedConnection);
-        QMetaObject::invokeMethod(session, &StreamCacheSession::completed, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(session, [session] { session->emitReady(); emit session->completed(); },
+                                  Qt::QueuedConnection);
     } else {
         session->start(headers);
     }
@@ -690,7 +671,25 @@ void StreamCacheManager::release(StreamCacheSession *s)
     onSessionSettled();
 }
 
-qint64 StreamCacheManager::totalBytes() const
+void StreamCacheManager::discard(StreamCacheSession *s)
+{
+    if (!s)
+        return;
+    s->m_retryTimer.stop();
+    s->abortProbe();
+    s->abortFetch();
+    s->closePartFile();
+    forgetSession(s);
+    // 标记失败：解码线程的供数探针立即变 false，不再为这份文件等数据
+    s->m_failed.store(true, std::memory_order_release);
+    s->m_refCount = 0;
+    // 解码器可能还开着这个文件：类 Unix 上删除后已打开的句柄仍可读，Windows 上删不掉就留着
+    QFile::remove(s->m_partPath);
+    QFile::remove(s->m_finalPath);
+    onSessionSettled();
+}
+
+qint64 StreamCacheManager::cacheUsageBytes() const
 {
     const QDir dir(m_cacheDir);
     qint64 total = 0;
@@ -729,19 +728,18 @@ void StreamCacheManager::forgetSession(const StreamCacheSession *session)
 QSet<QString> StreamCacheManager::protectedSessionPaths() const
 {
     QSet<QString> paths;
-    paths.reserve(m_sessions.size() * 3);
+    paths.reserve(m_sessions.size() * 2);
     for (const StreamCacheSession *s : std::as_const(m_sessions)) {
         if (s->m_refCount <= 0 && !s->networkActive())
             continue;   // 空闲会话不占保护名额
         paths.insert(s->m_partPath);
         paths.insert(s->m_finalPath);
-        paths.insert(s->m_localPath);
     }
     return paths;
 }
 
 // LRU：目录占用超 limit 时，按 mtime 从老到新删完整文件。
-// .part（可能是唯一数据）与活跃会话文件绝不删；≤0 视为不限制。
+// .part（可能是唯一数据）与活跃会话文件绝不删；<=0 视为不限制。
 void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
 {
     if (m_limitBytes <= 0)

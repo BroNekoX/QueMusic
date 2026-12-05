@@ -68,6 +68,7 @@ void markDecodeThread() {}
 namespace {
 
 constexpr int kRingSeconds = 2;
+constexpr int kRebufferSeconds = 1;   // 环被读空后重新蓄水的量；须小于 kRingSeconds
 constexpr int kMaxChunkFrames = 4096;
 constexpr int kMaxStretchInputFrames = 24576;
 constexpr int kPollIntervalMs = 50;
@@ -144,6 +145,12 @@ struct AudioEngine::LocalCore
     std::function<void()> advanceCallback;
     std::atomic<bool> advancePending{false};
     std::atomic<bool> wantPlay{false};
+    // 切歌占位（beginLoading）：m_source 还是上一首的，play()/reconcile() 不得把它重开，
+    // 直到下一次 setSource 解除
+    std::atomic<bool> placeholder{false};
+    // 环被读空（音频回调置位/清除）：蓄水期间 render 只输出静音，位置不推进
+    std::atomic<bool> starved{false};
+    bool ioStalled = false;            // 解码线程在读数据上等待（仅主线程读写）
     std::atomic<bool> sinkRunning{false};
     std::atomic<bool> sinkStarting{false};
     std::atomic<bool> hasSink{false};
@@ -238,6 +245,16 @@ AudioEngine::AudioEngine(QObject *parent)
     }
 
     m_local = std::make_unique<LocalCore>();
+    // 渐进式下载追平前沿、等数据超过阈值时由解码线程通知：置缓冲中，数据恢复后清除。
+    // 带 epoch：切歌后旧源迟到的"缓冲中"不得污染新源的状态
+    m_local->decoder.setStallCallback([this](bool stalled) {
+        postToSelf([this, stalled, epoch = m_local->sourceEpoch.load(std::memory_order_acquire)] {
+            if (m_local && epoch == m_local->sourceEpoch.load(std::memory_order_acquire)) {
+                m_local->ioStalled = stalled;
+                updateBuffering();
+            }
+        });
+    });
     for (auto &ring : m_local->rings)
         ring.configure(kRingSeconds * 48000, 2);
     m_local->scratch.resize(size_t(kMaxChunkFrames) * 2);
@@ -671,11 +688,17 @@ void AudioEngine::setSource(const QUrl &url)
     clearNextSource();
     m_local->autoSwitchPending.store(false, std::memory_order_release);
     m_local->wantPlay.store(false, std::memory_order_release);
-    if (m_local->opening.load(std::memory_order_acquire))
+    // 打断上一源的阻塞读：除了打开中的源，边下边播的源还可能卡在前沿等数据（供数探针为 true
+    // 时最坏要等到 60s 兜底超时），不打断的话新源要等它退出等待才能开始打开
+    if (m_local->opening.load(std::memory_order_acquire) || m_local->decoder.hasFeedingProbe())
         m_local->decoder.abort();
     m_local->openRetries = 0;
     m_local->reconcileTicks = 0;
     setLoaded(false);
+    // 新源从干净的播放状态起步：占位解除，上一源残留的蓄水/等数据状态不得带到新源上
+    m_local->placeholder.store(false, std::memory_order_release);
+    m_local->starved.store(false, std::memory_order_release);
+    m_local->ioStalled = false;
     const int epoch = m_local->sourceEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_source = url;
     emit sourceChanged();
@@ -752,6 +775,8 @@ void AudioEngine::play()
     if (!m_local || m_source.isEmpty())
         return;
     m_local->wantPlay.store(true, std::memory_order_release);
+    if (m_local->placeholder.load(std::memory_order_acquire))
+        return;   // 切歌占位中：源还是上一首的，不能把它重开；新源就绪后由 playSource 起播
     if (loaded()) {
         startPlayback(false);
         return;
@@ -788,10 +813,19 @@ void AudioEngine::beginLoading()
     if (!m_local)
         return;
     m_local->wantPlay.store(false, std::memory_order_release);
+    m_local->placeholder.store(true, std::memory_order_release);
     setLoaded(false);
     m_local->openRetries = 0;
     m_local->reconcileTicks = 0;
+    // 加载态的观感与直连路径（setSource）对齐：进度归零、时长未知。此时新歌的标题/封面已经
+    // 切过去，进度条若还停在上一首的位置，看起来就像"切了歌但没反应"
+    m_durationMs = 0;
+    m_positionMs.store(0, std::memory_order_relaxed);
+    m_local->lastEmittedPosition = -1;
+    m_local->pendingSeekMs.store(0, std::memory_order_release);
     setMediaStatus(LoadingMedia);
+    emit durationChanged();
+    emit positionChanged();
 }
 
 void AudioEngine::ensureOpen()
@@ -815,8 +849,11 @@ void AudioEngine::armReconcile()
 
 void AudioEngine::reconcile()
 {
-    if (!m_local || !m_local->wantPlay.load(std::memory_order_acquire))
+    // 占位中没有可恢复的源：wantPlay 可能是用户在等待期间按下的，此时也不能去重开上一首
+    if (!m_local || !m_local->wantPlay.load(std::memory_order_acquire)
+        || m_local->placeholder.load(std::memory_order_acquire)) {
         return;
+    }
 
     if (!loaded()) {
         m_local->reconcileTicks += kReconcileMs;
@@ -931,6 +968,8 @@ void AudioEngine::setPosition(qint64 ms)
     }
     if (!m_local)
         return;
+    if (m_local->placeholder.load(std::memory_order_acquire))
+        return;   // 占位中源还是上一首的，seek 没有意义（新源总是从头播）
 
     const qint64 bound = m_durationMs > 0 ? qMin(ms, m_durationMs) : ms;
     const qint64 target = qMax<qint64>(0, bound);
@@ -1125,8 +1164,10 @@ void AudioEngine::reconfigureOutput()
         emit outputFormatChanged();
         return;
     }
-    if (m_source.isEmpty()) {
-        setPlaybackState(prev == PlayingState ? StoppedState : prev);
+    // 切歌占位中：m_source 还是上一首的，重开它会让加载态翻回"已加载"、旧歌的标签闪回界面。
+    // 什么都不做，新源 setSource 时自然按重建后的输出格式打开
+    if (m_source.isEmpty() || m_local->placeholder.load(std::memory_order_acquire)) {
+        setPlaybackState(m_source.isEmpty() && prev == PlayingState ? StoppedState : prev);
         emit outputFormatChanged();
         return;
     }
@@ -1141,10 +1182,11 @@ void AudioEngine::reconfigureOutput()
     m_local->pendingSeekMs.store(pos, std::memory_order_release);
     m_local->seekRequest.store(pos, std::memory_order_relaxed);
     m_local->openRequest.store(true);
-    if (prev == PlayingState) {
-        m_local->wantPlay.store(true, std::memory_order_release);
+    // 是否恢复播放以 wantPlay 为准，而不是播放态标志：切歌占位（beginLoading）期间状态标志仍是
+    // 播放态，但此时重开的是"上一首"，按标志恢复会把已经切走的旧歌重新放出来
+    const bool resume = prev == PlayingState && m_local->wantPlay.load(std::memory_order_acquire);
+    if (resume)
         startSink();
-    }
     setPlaybackState(prev == PlayingState ? PlayingState
                     : prev == PausedState ? PausedState : StoppedState);
     emit outputFormatChanged();
@@ -1277,6 +1319,21 @@ void AudioEngine::setLoaded(bool on)
     emit loadedChanged();
 }
 
+// 缓冲中 = 解码线程在读数据上等待，或环被读空、正在重新蓄水。两者都意味着位置不再推进：
+// 置 BufferingMedia，UI 据此停掉进度插值（否则进度会跑过头，再被下一次汇报拉回来）
+void AudioEngine::updateBuffering()
+{
+    if (!m_local)
+        return;
+    const bool buffering = m_local->ioStalled || m_local->starved.load(std::memory_order_relaxed);
+    if (buffering) {
+        if (m_mediaStatus == LoadedMedia)
+            setMediaStatus(BufferingMedia);
+    } else if (m_mediaStatus == BufferingMedia) {
+        setMediaStatus(LoadedMedia);
+    }
+}
+
 void AudioEngine::postToSelf(std::function<void()> fn)
 {
     if (QThread::currentThread() == thread())
@@ -1326,6 +1383,8 @@ void AudioEngine::applyMeta(const FfmpegDecoder::Meta &meta, int epoch)
     }
     emit durationChanged();
     emit metaDataChanged();
+    // 打开期间等过数据的话，解码线程可能留下一个迟到的"缓冲中"；此刻读等待已经结束
+    m_local->ioStalled = false;
     setMediaStatus(LoadedMedia);
     setLoaded(true);
     m_local->openRetries = 0;
@@ -1355,6 +1414,8 @@ void AudioEngine::pollState()
 
     if (m_playbackState == StoppedState)
         return;
+    // 蓄水状态由音频回调置位：这里把它的变化反映到 mediaStatus 上（回调里不能发信号）
+    updateBuffering();
     const qint64 pos = position();
     if (pos != m_local->lastEmittedPosition) {
         m_local->lastEmittedPosition = pos;
@@ -1416,17 +1477,19 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
     }
 
     const int gen = m_local->ringGen.load(std::memory_order_acquire);
+    const int guard = qMax(1, kClickGuardMs * qMax(8000, rate) / 1000);
     if (gen != m_local->localGen) {
         m_local->localGen = gen;
         m_local->localMs = m_local->ringBaseMs.load(std::memory_order_relaxed);
         m_local->stretch.reset();
         m_local->dsp.reset();
+        // 新一代数据从头来：上一位置留下的蓄水状态作废
+        m_local->starved.store(false, std::memory_order_relaxed);
 
         const qint64 pending = m_local->pendingSeekMs.load(std::memory_order_acquire);
         if (pending >= 0 && qint64(m_local->localMs) == pending)
             m_local->pendingSeekMs.store(-1, std::memory_order_release);
 
-        const int guard = qMax(1, kClickGuardMs * qMax(8000, rate) / 1000);
         m_local->genFadeInFrames = qMax(m_local->pendingFadeInFrames.exchange(0, std::memory_order_acq_rel), guard);
         m_local->genFrames = 0;
     }
@@ -1456,6 +1519,23 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
     }
 
     AudioRing &ring = m_local->rings[gen & 1];
+
+    // 欠载蓄水：环被读空过之后先不出声，攒够 kRebufferSeconds 再继续。边下边播追平下载前沿时
+    // 数据是一点点来的，来一点出一点只会得到碎片音；与普通流媒体一样"缓冲一会、播一会"。
+    // 换源 / seek 后的起播空窗不算欠载（genFrames == 0），出了声之后再断才需要重新蓄水
+    const int rebufferFrames = qMax(1, m_decodeRate.load(std::memory_order_relaxed)) * kRebufferSeconds;
+    bool resumeFade = false;
+    if (m_local->starved.load(std::memory_order_relaxed)) {
+        // 数据已经到头（播完 / 读流出错）就不用再等蓄水了：把环里剩下的放完，好走到播完/报错
+        const bool feedEnded = m_local->decodeEof.load(std::memory_order_relaxed);
+        if (!feedEnded && ring.available() < rebufferFrames * channels) {
+            std::memset(data, 0, size_t(frames) * size_t(frameBytes));
+            return qint64(frames) * frameBytes;
+        }
+        m_local->starved.store(false, std::memory_order_relaxed);
+        // 静音后重新出声：短淡入防咔哒（正在淡入淡出时不插手）
+        resumeFade = !feedEnded && m_local->fadeTargetMilli.load(std::memory_order_relaxed) >= 1000;
+    }
 
     const bool direct = floatFormat && !stretching;
     int produced = 0;
@@ -1487,7 +1567,11 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
             m_local->dsp.jumpFade(0.0);
             m_local->dsp.rampFade(1.0, m_local->genFadeInFrames);
             m_local->genFadeInFrames = 0;
+        } else if (resumeFade) {
+            m_local->dsp.jumpFade(0.0);
+            m_local->dsp.rampFade(1.0, guard);
         }
+        resumeFade = false;
         m_local->genFrames += got;
 
         m_local->dsp.process(buf, got, channels);
@@ -1525,7 +1609,13 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
 
     if (produced < frames) {
         std::memset(data + size_t(produced) * frameBytes, 0,
-                    size_t(frames - produced) * frameBytes);
+                    size_t(frames - produced) * size_t(frameBytes));
+        // 出过声之后环被读空 = 解码端供不上（网络欠载）：进入蓄水，攒够再继续出声
+        if (ring.available() == 0 && m_local->genFrames > 0
+            && m_local->playingFlag.load(std::memory_order_relaxed)
+            && !m_local->decodeEof.load(std::memory_order_relaxed)) {
+            m_local->starved.store(true, std::memory_order_relaxed);
+        }
         if (produced == 0 && ring.available() == 0
             && m_local->decodeEof.load(std::memory_order_relaxed)
             && m_local->playingFlag.load(std::memory_order_relaxed)

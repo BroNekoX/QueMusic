@@ -53,6 +53,22 @@ AudioEngineRemote::~AudioEngineRemote()
         m_interpTimer->stop();
 }
 
+bool AudioEngineRemote::positionAdvancing() const
+{
+    if (!m_engine || m_engine->m_playbackState != AudioEngine::PlayingState)
+        return false;
+    if (!m_engine->m_loaded.load(std::memory_order_acquire))
+        return false;
+    switch (m_engine->m_mediaStatus) {
+    case AudioEngine::LoadingMedia:
+    case AudioEngine::StalledMedia:
+    case AudioEngine::BufferingMedia:
+        return false;
+    default:
+        return true;
+    }
+}
+
 qint64 AudioEngineRemote::position() const
 {
     if (!m_engine)
@@ -61,7 +77,7 @@ qint64 AudioEngineRemote::position() const
         return m_engine->m_positionMs.load(std::memory_order_relaxed);
 
     qint64 pos = m_anchorPosMs;
-    if (m_engine->m_playbackState == AudioEngine::PlayingState && m_anchorTimer.isValid()) {
+    if (positionAdvancing() && m_anchorTimer.isValid()) {
         const double elapsedMs = double(m_anchorTimer.elapsed());
         const double rate = qBound(0.25, double(m_engine->m_playbackRate), 4.0);
         pos += qint64(elapsedMs * rate);
@@ -172,6 +188,10 @@ void AudioEngineRemote::applyState(const QCborMap &payload)
     bool statusDirty = false;
     bool loadedDirty = false;
     bool posDirty = false;
+
+    // 推进/冻结状态可能在本事件里翻转：记下翻转前的插值结果，事件不带位置时用它重定锚点
+    const bool wasAdvancing = positionAdvancing();
+    const qint64 posBefore = wasAdvancing ? position() : 0;
 
     if (payload.contains(QStringLiteral("source"))) {
         const QUrl newSource(payload.value(QStringLiteral("source")).toString());
@@ -300,6 +320,12 @@ void AudioEngineRemote::applyState(const QCborMap &payload)
             m_lastEmittedPosMs = m_anchorPosMs;
             posDirty = true;
         }
+    } else if (m_anchorValid && wasAdvancing != positionAdvancing()) {
+        // 转入冻结：停在当前位置；转回推进：从冻结的锚点重新计时，不补算冻结期间的时间
+        if (wasAdvancing)
+            updateAnchor(posBefore);
+        else
+            m_anchorTimer.restart();
     }
 
     syncInterpTimer();
