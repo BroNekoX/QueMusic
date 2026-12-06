@@ -51,6 +51,11 @@
   </screenshots>
 
   <releases>
+    <release version="0.9.1" date="2026-12-06">
+      <description>
+        <p>Global system shortcuts, online music cache, and UI polish.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-04">
       <description>
         <p>First release of the 0.9 series.</p>
