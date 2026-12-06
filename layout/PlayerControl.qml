@@ -501,6 +501,7 @@ Rectangle {
             tipText: "音乐详情"
         }
         SButton {
+            id: volumeBarBtn
             iconCharacter: "\uf043"
             width: 40
             height: 40
@@ -601,22 +602,30 @@ Rectangle {
         }
     }
 
+    // 悬停模式的关闭宽限：浮窗 enter 动画会从光标下滑过、快速划过也可能瞬间失 hover，
+    // 宽限期内回到浮窗或底部音量按钮就取消关闭
+    Timer {
+        id: hoverCloseTimer
+        interval: 200
+        onTriggered: {
+            if(volumeControl.visible && volumeControl.hoverMode
+               && !popupHover.hovered && !volumeBarBtn.hovered)
+                volumeControl.close();
+        }
+    }
+
     ToolTip {
         id: volumeControl
         parent: Overlay.overlay
         margins: 0
         width: 180
         height: 40
-        verticalPadding: 5
-        leftPadding: 10
-        rightPadding: 40
+        padding: 0 // 内容布局在 contentItem 内手动留边，让保活判定覆盖整个浮窗
         delay: 0
         closePolicy: Popup.CloseOnPressOutside
         x: parent.width - 230
         y: parent.height - 110
         property bool hoverMode: false
-        // 离开浮窗整体（含 padding）才关：判定挂在覆盖全浮窗的背景上，
-        // 避免滑条→静音按钮的移动被误判为离开而关掉（点击模式不受此条件影响）
         background: QBlurCard {
             anchors.fill: parent
             clip: false
@@ -625,15 +634,24 @@ Rectangle {
             blurSource: Options.mainLayout
             shadowEffect: true
             rectXy: Qt.rect(volumeControl.x, volumeControl.y, 180, 40)
-            HoverHandler {
-                onHoveredChanged: if(!hovered && volumeControl.hoverMode) volumeControl.close()
-            }
         }
         contentItem: Item {
             z: 1
+            // 保活判定挂在静音按钮与滑条的共同祖先上：Qt 的 hover 只投递给
+            // 光标下最顶层可 hover 项及其祖先链，兄弟层（如背景）收不到，
+            // 在控件之间移动时祖先的 hovered 不会翻转（已用 qmltest 验证）
+            HoverHandler {
+                id: popupHover
+                onHoveredChanged: {
+                    if(hovered)
+                        hoverCloseTimer.stop();
+                    else if(volumeControl.hoverMode)
+                        hoverCloseTimer.restart();
+                }
+            }
             SButton {
                 id: muteToggle
-                x: 0
+                x: 10
                 anchors.verticalCenter: parent.verticalCenter
                 width: 28
                 height: 28
@@ -647,8 +665,8 @@ Rectangle {
             }
             QSlider {
                 id: volumeSlider
-                x: 34
-                width: parent.width - x
+                x: 44
+                width: parent.width - x - 40 // 等效原 rightPadding: 40 的右边距
                 height: parent.height
                 to: 100
                 valueText: Math.floor(value)
