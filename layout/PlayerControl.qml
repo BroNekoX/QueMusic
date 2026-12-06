@@ -114,10 +114,16 @@ Rectangle {
         padding: 0
         property bool displayAll: hovered || pressed
 
-        // 鼠标在滑条内的位置（悬停预览与拖动 seek 时气泡都跟随它）
+        // 鼠标在滑条内的位置（悬停预览时气泡跟随它）
         HoverHandler {
             id: progressHover
         }
+
+        // 气泡中心 x：悬停跟鼠标（HoverHandler.point），拖动跟手柄（拖动中手柄即鼠标位置；
+        // HoverHandler 只收 hover 事件，按下拖动时 Slider 独占指针，其 point 不再更新）
+        readonly property real tipCenterX: pressed
+            ? progressHandle.x + progressHandle.width / 2
+            : progressHover.point.position.x
 
         // 提示文案：拖动显示 seek 目标时间，悬停显示鼠标位置对应的时间
         readonly property string tipTimeText: {
@@ -127,7 +133,7 @@ Rectangle {
             }
             if (Playback.player.duration <= 0)
                 return "00:00"
-            const ratio = width > 0 ? Math.max(0, Math.min(1, progressHover.position.x / width)) : 0
+            const ratio = width > 0 ? Math.max(0, Math.min(1, progressHover.point.position.x / width)) : 0
             return Playback.fmt(ratio * Playback.player.duration)
         }
 
@@ -158,6 +164,7 @@ Rectangle {
 
         // 手柄
         handle: Rectangle {
+            id: progressHandle
             visible: progressSlider.displayAll// ? 1 : 0
             x: progressSlider.leftPadding + progressSlider.visualPosition * (progressSlider.availableWidth-width)
             y: 2
@@ -173,7 +180,7 @@ Rectangle {
         Rectangle {
             visible: progressSlider.displayAll
             z: 10
-            x: Math.max(0, Math.min(progressSlider.width - width, progressHover.position.x - width / 2))
+            x: Math.max(0, Math.min(progressSlider.width - width, progressSlider.tipCenterX - width / 2))
             y: -30 // 原 handle.y(2) + 相对 handle 的 -32，保持原视觉位置
             height: 26
             width: progressTimeText.width + 16
