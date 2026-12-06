@@ -114,6 +114,23 @@ Rectangle {
         padding: 0
         property bool displayAll: hovered || pressed
 
+        // 鼠标在滑条内的位置（悬停预览与拖动 seek 时气泡都跟随它）
+        HoverHandler {
+            id: progressHover
+        }
+
+        // 提示文案：拖动显示 seek 目标时间，悬停显示鼠标位置对应的时间
+        readonly property string tipTimeText: {
+            if (pressed) {
+                const target = pendingSeekMs >= 0 ? pendingSeekMs : value
+                return Playback.fmt(target > 0 ? target : 0)
+            }
+            if (Playback.player.duration <= 0)
+                return "00:00"
+            const ratio = width > 0 ? Math.max(0, Math.min(1, progressHover.position.x / width)) : 0
+            return Playback.fmt(ratio * Playback.player.duration)
+        }
+
         // 拖动/点击只在松手时 seek 一次，避免每一步都触发真实 seek 造成卡顿；
         // pressed 为 false 的 moved 来自键盘步进，保持即时生效。
         // 用属性捕获最终位置：松手瞬间 value 绑定(pressed ? null : position)会立刻复位
@@ -150,22 +167,26 @@ Rectangle {
             color: "#ffffff"
             border.color: Theme.themeColor
             border.width: 2.5
-            Rectangle {
-                x: Math.max(0, Math.min(progressSlider.width - width, parent.x + parent.width / 2 - width / 2)) - parent.x
-                y: - 32
-                height: 26
-                width: timeText.width + 16
-                color: "#fcfdff"
-                border.width: 2
-                radius: height
-                border.color: "#cccdcf"
-                Text {
-                    id: timeText
-                    anchors.centerIn: parent
-                    text: musicControlMin.mediaTime
-                    font.pixelSize: Style.text
-                    color: "#444547"
-                }
+        }
+
+        // 时间提示气泡：水平跟随鼠标位置并钳制在滑条范围内（不再跟随播放进度手柄）
+        Rectangle {
+            visible: progressSlider.displayAll
+            z: 10
+            x: Math.max(0, Math.min(progressSlider.width - width, progressHover.position.x - width / 2))
+            y: -30 // 原 handle.y(2) + 相对 handle 的 -32，保持原视觉位置
+            height: 26
+            width: progressTimeText.width + 16
+            color: "#fcfdff"
+            border.width: 2
+            radius: height
+            border.color: "#cccdcf"
+            Text {
+                id: progressTimeText
+                anchors.centerIn: parent
+                text: progressSlider.tipTimeText
+                font.pixelSize: Style.text
+                color: "#444547"
             }
         }
     }
