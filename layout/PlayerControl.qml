@@ -617,19 +617,38 @@ Rectangle {
             shadowEffect: true
             rectXy: Qt.rect(volumeControl.x, volumeControl.y, 180, 40)
         }
-        contentItem: QSlider {
+        contentItem: Item {
             z: 1
-            to: 100
-            implicitWidth: 130
-            implicitHeight: 36
-            valueText: Math.floor(value)
-            value: Playback.volume * 100
-            onMoved: {
-                Playback.setVolume(value / 100);
+            SButton {
+                id: muteToggle
+                x: 0
+                anchors.verticalCenter: parent.verticalCenter
+                width: 28
+                height: 28
+                radius: 28
+                buttonColor: "transparent"
+                hoverColor: Theme.hoverColor
+                iconColor: musicControlMin.iconColor
+                iconSize: Style.texticon + 1
+                iconCharacter: Playback.muted || Playback.volume <= 0.001 ? "\uf040" : "\uf043"
+                onClicked: Playback.toggleMute()
             }
-            onHoveredChanged: {
-                if(!hovered && volumeControl.hoverMode) {
-                    volumeControl.close();
+            QSlider {
+                id: volumeSlider
+                x: 34
+                width: parent.width - x
+                height: parent.height
+                to: 100
+                valueText: Math.floor(value)
+                value: Playback.muted ? 0 : Playback.volume * 100
+                onMoved: {
+                    Playback.setVolume(value / 100);
+                    Playback.muted = value <= 0.001;
+                }
+                onHoveredChanged: {
+                    if(!hovered && volumeControl.hoverMode) {
+                        volumeControl.close();
+                    }
                 }
             }
         }
