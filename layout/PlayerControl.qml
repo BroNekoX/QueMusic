@@ -250,7 +250,7 @@ Rectangle {
 
             QTip {
                 visible: titleDisplayHover.hovered
-                text: "右键搜索"
+                text: "右键搜索 " + Playback.musicTitle
             }
             TapHandler {
                 acceptedButtons: Qt.AllButtons
@@ -293,7 +293,7 @@ Rectangle {
 
             QTip {
                 visible: artistDisplayHover.hovered
-                text: "右键搜索"
+                text: "右键搜索 " + Playback.musicArtist
             }
             TapHandler {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
