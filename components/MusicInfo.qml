@@ -42,9 +42,9 @@ Popup {
         MusicApi.comments.clear()
     }
 
-    // 单行省略文本 + tooltip：悬停（仅当文本被截断时延迟弹出）或点击（toggle，再点即关）
-    // 弹出 QTip 显示完整内容；移出悬停即关闭。tipBelow: 贴近视图顶部的行置 true，
-    // 气泡改为在文本下方弹出，避免越过窗口顶边。
+    // 单行省略文本 + tooltip：悬停（仅当文本被截断时延迟弹出）弹出 QTip 显示完整内容；
+    // 移出悬停即关闭。tipBelow: 贴近视图顶部的行置 true，气泡改为在文本下方弹出，
+    // 避免越过窗口顶边。
     component TipElidedText: Text {
         id: tipText
         elide: Text.ElideRight
@@ -53,7 +53,7 @@ Popup {
         QTip {
             id: tip
             parent: tipText
-            delay: 0 // 悬停延迟由下面的 Timer 统一控制，点击时才能立即弹出
+            delay: 0 // 悬停延迟由内部 hoverTimer 统一控制
             width: Math.min(implicitWidth, 320) // 超长文本限宽换行，避免气泡超出窗口被裁切
             x: parent ? (parent.width - width) / 2 : 0
             y: tipText.tipBelow ? tipText.height + 3 : -implicitHeight - 3
@@ -74,16 +74,6 @@ Popup {
                     hoverTimer.stop()
                     tip.close()
                 }
-            }
-        }
-        TapHandler {
-            gesturePolicy: TapHandler.ReleaseWithinBounds
-            onTapped: {
-                hoverTimer.stop()
-                if (tip.visible)
-                    tip.close()
-                else if (tipText.text.length > 0)
-                    tip.open()
             }
         }
     }
