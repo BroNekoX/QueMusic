@@ -513,8 +513,13 @@ Rectangle {
             onHoveredChanged: {
                 if(hovered) {
                     vcTimer.restart();
+                    hoverCloseTimer.stop(); // 回到按钮上，取消宽限关闭
                 } else {
                     vcTimer.running = false;
+                    // 悬停模式下离开按钮且不在浮窗上：进入关闭宽限。
+                    // 老逻辑关闭判定只挂在浮窗内容上，光标从未进入浮窗就移开时永不关闭
+                    if(volumeControl.visible && volumeControl.hoverMode && !popupHover.hovered)
+                        hoverCloseTimer.restart();
                 }
             }
             onClicked: {
