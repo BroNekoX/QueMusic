@@ -288,7 +288,7 @@ Window {
                 id: fullScreenButton
                 largeicon: true
                 property int prevVisibility: Window.Maximized
-                buttonColor: window.visibility === Window.FullScreen ? Theme.containColor : "transparent"
+                buttonColor: window.visibility === Window.FullScreen ? Qt.alpha(Theme.containColor, 0.35) : "transparent"
                 source: Options.darkis || titleBar.toBarLyric ? "qrc:/QueMusic/resources/window-bar/airplayd.svg" : "qrc:/QueMusic/resources/window-bar/airplay.svg"
                 onClicked: {
                     if (window.visibility === Window.FullScreen) {
