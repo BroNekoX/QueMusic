@@ -42,6 +42,52 @@ Popup {
         MusicApi.comments.clear()
     }
 
+    // 单行省略文本 + tooltip：悬停（仅当文本被截断时延迟弹出）或点击（toggle，再点即关）
+    // 弹出 QTip 显示完整内容；移出悬停即关闭。tipBelow: 贴近视图顶部的行置 true，
+    // 气泡改为在文本下方弹出，避免越过窗口顶边。
+    component TipElidedText: Text {
+        id: tipText
+        elide: Text.ElideRight
+        property bool tipBelow: false
+
+        QTip {
+            id: tip
+            parent: tipText
+            delay: 0 // 悬停延迟由下面的 Timer 统一控制，点击时才能立即弹出
+            width: Math.min(implicitWidth, 320) // 超长文本限宽换行，避免气泡超出窗口被裁切
+            x: parent ? (parent.width - width) / 2 : 0
+            y: tipText.tipBelow ? tipText.height + 3 : -implicitHeight - 3
+            text: tipText.text
+        }
+        Timer {
+            id: hoverTimer
+            interval: 480
+            onTriggered: if (hover.hovered && tipText.text.length > 0) tip.open()
+        }
+        HoverHandler {
+            id: hover
+            onHoveredChanged: {
+                if (hovered) {
+                    if (tipText.truncated)
+                        hoverTimer.restart()
+                } else {
+                    hoverTimer.stop()
+                    tip.close()
+                }
+            }
+        }
+        TapHandler {
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            onTapped: {
+                hoverTimer.stop()
+                if (tip.visible)
+                    tip.close()
+                else if (tipText.text.length > 0)
+                    tip.open()
+            }
+        }
+    }
+
     background: QBlurCard {
         anchors.fill: parent
         borderRadius: Style.cubeRadius
@@ -94,23 +140,23 @@ Popup {
                                                Playback.musicTitle)
                 }
             }
-            Text {
+            TipElidedText {
                 x: 128
                 y: 8
                 width: parent.width - 128
                 text: Playback.musicTitle
                 font.pixelSize: 18
                 font.bold: true
-                elide: Text.ElideRight
+                tipBelow: true // 贴近卡片顶部，向下弹出保证气泡可见
                 color: Theme.fontColor
             }
-            Text {
+            TipElidedText {
                 x: 128
                 y: 42
                 width: parent.width - 128
                 text: Playback.musicArtist
                 font.pixelSize: 16
-                elide: Text.ElideRight
+                tipBelow: true
                 color: Theme.textColor
             }
         }
@@ -169,128 +215,120 @@ Popup {
                     label: "文件名："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.player.noTitle
-                        color: Theme.textColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.player.noTitle
                     }
                 }
                 SettingItem {
                     label: "歌曲名："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.musicTitle
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.musicTitle
                     }
                 }
                 SettingItem {
                     label: "艺术家："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.musicArtist
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.musicArtist
                     }
                 }
                 SettingItem {
                     label: "专辑："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.player.album
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.player.album
                     }
                 }
                 SettingItem {
                     label: "实际音质："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.player.bitRate + " kbps"
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.player.bitRate + " kbps"
                     }
                 }
                 SettingItem {
                     label: "音频长度："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.player.duration.toString()
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.player.duration.toString()
                     }
                 }
                 SettingItem {
                     label: "日期："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.player.mediaDate
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.player.mediaDate
                     }
                 }
                 SettingItem {
                     label: "音频格式："
                     controlWidth: 120
                     width: parent.width
-                    TextInput {
+                    TipElidedText {
                         height: 36
+                        width: parent.width - 110
                         anchors.right: parent.right
-                        font.pixelSize: Style.textmain
-                        text: Playback.player.mediaType
-                        color: Theme.textColor
-                        readOnly: true
-                        selectByMouse: true
-                        selectionColor: Theme.themeColor
+                        horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        color: Theme.textColor
+                        text: Playback.player.mediaType
                     }
                 }
             }
@@ -371,13 +409,12 @@ Popup {
                     x: 40
                     width: commentItem.width - 40
                     spacing: 3
-                    Text {
+                    TipElidedText {
                         width: parent.width
                         text: commentItem.user
                               + (commentItem.liked > 0 ? "  ·  " + commentItem.liked + " 赞" : "")
                         color: Theme.textColor
                         font.pixelSize: Style.textmain - 2
-                        elide: Text.ElideRight
                     }
                     Text {
                         width: parent.width
