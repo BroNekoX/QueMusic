@@ -107,33 +107,36 @@ QScrollView {
                 id: streamCacheCol
                 width: parent.width
                 padding: 0
-                topPadding: 12
-                spacing: 12
 
-                // 副标题说明
-                Rectangle {
-                    x: 16
-                    width: parent.width - 32
-                    height: 46
-                    color: Theme.hoverColor
-                    radius: Style.labelRadius
-                    Text {
-                        x: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 30
-                        text: "\uf0b6"
-                        font.family: Fonts.icon
-                        color: Theme.textColor
-                        font.pixelSize: Style.texticon
-                    }
-                    Text {
-                        x: 44
-                        width: parent.width - 56
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "渐进式下载，边下边播；听过一次后二次播放不再消耗流量。"
-                        color: Theme.textColor
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
+                // 副标题说明（上下各留 12px 呼吸感，其余行间保持与其他卡片一致的 0 间距）
+                Item {
+                    width: parent.width
+                    height: 70
+                    Rectangle {
+                        y: 12
+                        x: 16
+                        width: parent.width - 32
+                        height: 46
+                        color: Theme.hoverColor
+                        radius: Style.labelRadius
+                        Text {
+                            x: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 30
+                            text: "\uf0b6"
+                            font.family: Fonts.icon
+                            color: Theme.textColor
+                            font.pixelSize: Style.texticon
+                        }
+                        Text {
+                            x: 44
+                            width: parent.width - 56
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "渐进式下载，边下边播；听过一次后二次播放不再消耗流量。"
+                            color: Theme.textColor
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
                     }
                 }
 
