@@ -615,6 +615,8 @@ Rectangle {
         x: parent.width - 230
         y: parent.height - 110
         property bool hoverMode: false
+        // 离开浮窗整体（含 padding）才关：判定挂在覆盖全浮窗的背景上，
+        // 避免滑条→静音按钮的移动被误判为离开而关掉（点击模式不受此条件影响）
         background: QBlurCard {
             anchors.fill: parent
             clip: false
@@ -623,6 +625,9 @@ Rectangle {
             blurSource: Options.mainLayout
             shadowEffect: true
             rectXy: Qt.rect(volumeControl.x, volumeControl.y, 180, 40)
+            HoverHandler {
+                onHoveredChanged: if(!hovered && volumeControl.hoverMode) volumeControl.close()
+            }
         }
         contentItem: Item {
             z: 1
@@ -651,11 +656,6 @@ Rectangle {
                 onMoved: {
                     Playback.setVolume(value / 100);
                     Playback.muted = value <= 0.001;
-                }
-                onHoveredChanged: {
-                    if(!hovered && volumeControl.hoverMode) {
-                        volumeControl.close();
-                    }
                 }
             }
         }
