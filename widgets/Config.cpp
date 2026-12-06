@@ -3,6 +3,7 @@
 #include "daemon/ProcessMode.h"
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
+#include "platform/hotkeys/GlobalShortcutManager.h"
 
 #include <QCborValue>
 #include <QFileInfo>
@@ -105,11 +106,21 @@ QCborMap Config::buildSnapshot() const
     QUE_MUSIC_OPTIONS(QUE_MUSIC_SNAPSHOT)
     QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_SNAPSHOT)
 #undef QUE_MUSIC_SNAPSHOT
+    // 全局快捷键注册状态（运行时信息）随快照带出：UI 客户端握手时就能拿到初始状态
+    map.insert(QStringLiteral("osHotkeyStatus"),
+               QCborValue::fromVariant(QVariant::fromValue(m_osHotkeyStatus)));
     return map;
 }
 
 bool Config::applyRemoteValue(const QString &key, const QVariant &value)
 {
+    // 全局快捷键注册状态：只接受宿主进程推送（applySnapshot / ConfigChanged 均带
+    // m_applyingRemote 守卫），不落盘、也不再转发
+    if (key == QLatin1String("osHotkeyStatus")) {
+        if (m_applyingRemote)
+            set_osHotkeyStatus(value.toMap());
+        return true;
+    }
 #define QUE_MUSIC_APPLY(TYPE, NAME, DEFAULT) \
     if (key == QLatin1String(#NAME)) { \
         set_##NAME(convertConfigValue<TYPE>(value)); \
@@ -178,6 +189,32 @@ void Config::set_streamCacheDir(const QString &dir)
     persistOrForwardOption("streamCacheDir", boxed);
     emit streamCacheDirChanged();
     emit optionChanged(QStringLiteral("streamCacheDir"), boxed);
+}
+
+// 系统全局快捷键注册状态：宿主进程（daemon / 单进程）由 GlobalShortcutManager 写入；
+// 仅宿主对外广播（ApiRpcHandler 把 optionChanged 转 ConfigChanged 推给 UI 客户端），
+// 不走 persistOrForwardOption——这是运行时状态，不落盘
+void Config::set_osHotkeyStatus(const QVariantMap &status)
+{
+    if (m_osHotkeyStatus == status)
+        return;
+    m_osHotkeyStatus = status;
+    emit osHotkeyStatusChanged();
+    if (!isUiClient())
+        emit optionChanged(QStringLiteral("osHotkeyStatus"), QVariant::fromValue(status));
+}
+
+// 全局快捷键动作表：直接透出 GlobalShortcutManager::actions()，设置页据此渲染行与默认键位
+QVariantList Config::osHotkeyActions() const
+{
+    QVariantList out;
+    for (const GlobalShortcutManager::ActionDef &def : GlobalShortcutManager::actions()) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("id"), def.id);
+        entry.insert(QStringLiteral("defaultKey"), def.defaultKey);
+        out.append(entry);
+    }
+    return out;
 }
 
 // 「在线音乐缓存」占用查询/清除：阻塞式 call（用法同 main.cpp AppHello），仅 UI 进程执行

@@ -4,8 +4,10 @@
 #include "Config.h"
 #include "daemon/ProcessMode.h"
 #include "desktopwidgets/DesktopWidgetsController.h"
+#include "Favorites.h"
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
+#include "platform/hotkeys/GlobalShortcutManager.h"
 #include "platform/media/MediaSession.h"
 #include "Style.h"
 #include "SystemTrayManager.h"
@@ -88,6 +90,11 @@ App::App(QQmlEngine *engine)
                 this, &App::mediaControlsEnabledChanged);
         connect(m_media, &MediaSession::raiseRequested, this, &App::showMainWindow);
         connect(m_media, &MediaSession::quitRequested, this, &App::quit);
+
+        // 单进程宿主模式同样注册系统全局快捷键；收藏切换后本进程模型直接 reload
+        m_hotkeys = new GlobalShortcutManager(this);
+        connect(m_hotkeys, &GlobalShortcutManager::favoriteToggled,
+                this, &FavoritesModel::reloadAll);
     }
 
 #if defined(Q_OS_MACOS)
@@ -122,6 +129,8 @@ App::~App()
 {
     if (m_media)
         m_media->shutdown();
+    if (m_hotkeys)
+        m_hotkeys->shutdown();
 }
 
 void App::applyHelloPayload(const QCborMap &payload)
@@ -193,6 +202,9 @@ void App::onIpcEvent(const QString &event, const QCborMap &payload)
 #endif
     } else if (event == IpcEvent::AppMediaControlsChanged) {
         applyRemoteMediaControls(payload);
+    } else if (event == IpcEvent::FavoritesChanged) {
+        // 宿主侧改了收藏（全局快捷键收藏等），提示本进程收藏模型重读数据库
+        FavoritesModel::reloadAll();
     }
 }
 

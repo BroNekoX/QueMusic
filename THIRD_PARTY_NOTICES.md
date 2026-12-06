@@ -45,4 +45,7 @@ QueMusic 主体代码以 **Apache License 2.0** 授权（见根目录 `LICENSE`�
   - 注：Qt 的 FFmpeg 后端属于 Qt 的附加组件，其授权为 FFmpeg 自身的 LGPL-2.1+（见上一条），与 Qt 自身许可相互独立
 - **QWindowKit**：窗口标题栏 / 系统集成组件，遵循其自身许可证（见其项目文档）。
 - **TagLib 2.3.1**：本地音频元数据与 ID3v2 歌词读取，采用 LGPL-2.1-or-later / MPL-1.1 双许可证；源码与许可证位于 `ThirdParty/taglib/`。
+- **QHotkey**（<https://github.com/Skycoder42/QHotkey>，MIT License）：系统全局快捷键模块
+  （`cpp/platform/hotkeys/MacHotkeyBackend.mm`）中的 Qt 键码 → Carbon 虚拟键码映射表移植自该项目，
+  未引入其余代码，依 MIT 许可保留其版权声明。
 - **图标字体**（`feather.ttf`、`poppins.ttf` 等）：仅作资源使用，版权归原作者所有。

@@ -15,6 +15,7 @@
 #include "desktopwidgets/DesktopWidgetsController.h"
 #include "ipc/IpcProtocol.h"
 #include "ipc/IpcServer.h"
+#include "platform/hotkeys/GlobalShortcutManager.h"
 #include "platform/media/MediaSession.h"
 #include "playback/Playback.h"
 #include "webdav/WebDavCache.h"
@@ -79,6 +80,8 @@ DaemonHost::~DaemonHost()
         m_engine->stop();
     if (m_mediaSession)
         m_mediaSession->shutdown();
+    if (m_hotkeys)
+        m_hotkeys->shutdown();
     if (m_tray)
         m_tray->hide();
     if (m_desktopWidgets)
@@ -118,6 +121,7 @@ bool DaemonHost::start()
 
     initMediaSession();
     initTray();
+    initGlobalShortcuts();
 
     m_playbackRpc = new PlaybackRpcHandler(m_playback, m_engine, m_server, &m_spectrumShm, this);
     m_apiRpc = new ApiRpcHandler(m_api, m_downloads, m_account, m_webdav, m_config,
@@ -175,6 +179,17 @@ void DaemonHost::initTray()
     connect(m_playback, &Playback::musicHashChanged, this, updateTray);
     connect(m_playback, &Playback::inplayChanged, this, updateTray);
     updateTray();
+}
+
+void DaemonHost::initGlobalShortcuts()
+{
+    // 全局快捷键必须在 daemon 注册：主窗口关闭后托盘播放仍可被系统键控制；
+    // 收藏切换在 daemon 侧落库，需广播提示 UI 客户端的收藏模型 reload
+    m_hotkeys = new GlobalShortcutManager(this);
+    connect(m_hotkeys, &GlobalShortcutManager::favoriteToggled, this, [this] {
+        if (m_server && m_server->clientCount() > 0)
+            m_server->broadcastEvent(IpcEvent::FavoritesChanged, {});
+    });
 }
 
 bool DaemonHost::hasActiveUiClient() const
@@ -272,6 +287,8 @@ void DaemonHost::quitAll()
 
     if (m_mediaSession)
         m_mediaSession->shutdown();
+    if (m_hotkeys)
+        m_hotkeys->shutdown();
     if (m_tray)
         m_tray->hide();
     if (m_desktopWidgets)

@@ -139,6 +139,9 @@ inline constexpr QLatin1StringView QueuePlaylistResult("queue.playlistResult");
 inline constexpr QLatin1StringView HistorySnapshot("history.snapshot");
 inline constexpr QLatin1StringView HistoryChanged("history.changed");
 
+// Favorites：宿主侧改动（全局快捷键收藏等）后提示 UI 客户端的收藏模型 reload
+inline constexpr QLatin1StringView FavoritesChanged("favorites.changed");
+
 // MusicApi & Download
 inline constexpr QLatin1StringView ApiLyricsChanged("api.lyricsChanged");
 inline constexpr QLatin1StringView ApiSourcePluginsChanged("api.sourcePluginsChanged");

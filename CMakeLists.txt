@@ -179,6 +179,31 @@ elseif(UNIX AND NOT APPLE)
     endif()
 endif()
 
+# 系统全局快捷键（RegisterHotKey / Carbon / X11 GrabKey）：一个模块，按平台选后端
+set(QUE_MUSIC_HOTKEY_SOURCES
+    cpp/platform/hotkeys/GlobalShortcutManager.h
+    cpp/platform/hotkeys/GlobalShortcutManager.cpp
+    cpp/platform/hotkeys/GlobalShortcutBackend.h
+    cpp/platform/hotkeys/NullHotkeyBackend.h
+)
+if(WIN32)
+    list(APPEND QUE_MUSIC_HOTKEY_SOURCES
+        cpp/platform/hotkeys/WindowsHotkeyBackend.h
+        cpp/platform/hotkeys/WindowsHotkeyBackend.cpp)
+elseif(APPLE)
+    # Carbon 后端是 Objective-C++，只把头文件列进主目标（供 IDE），实现随 quemusic_hotkey_mac 库编译
+    list(APPEND QUE_MUSIC_HOTKEY_SOURCES
+        cpp/platform/hotkeys/MacHotkeyBackend.h)
+elseif(UNIX AND NOT APPLE)
+    # X11 GrabKey 需要 X11 开发头文件；Wayland / 无 X11 时退化为不支持（媒体键仍走 MPRIS）
+    find_package(X11 QUIET)
+    if(X11_FOUND)
+        list(APPEND QUE_MUSIC_HOTKEY_SOURCES
+            cpp/platform/hotkeys/X11HotkeyBackend.h
+            cpp/platform/hotkeys/X11HotkeyBackend.cpp)
+    endif()
+endif()
+
 # qmltc 白名单 / 跳过清单（QUEMUSIC_ENABLE_QMLTC=ON 且布局满足条件时才真正启用）
 set(QUE_MUSIC_QMLTC_ACTIVE FALSE)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/qmltc.cmake)
@@ -334,6 +359,7 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         widgets/App.cpp
         widgets/App.h
         ${QUE_MUSIC_MEDIA_SOURCES}
+        ${QUE_MUSIC_HOTKEY_SOURCES}
         widgets/SystemTrayManager.cpp
         widgets/SystemTrayManager.h
         cpp/platform/WindowsAppIdentity.cpp
@@ -475,6 +501,25 @@ elseif(APPLE)
 elseif(TARGET Qt6::DBus)
     target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_HAS_MPRIS)
     target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::DBus)
+endif()
+
+# 系统全局快捷键：按平台编译后端（facade 已随主目标编译，见 QUE_MUSIC_HOTKEY_SOURCES）
+if(WIN32)
+    # RegisterHotKey / UnregisterHotKey 在 user32，Qt 已链接，无需额外库
+elseif(APPLE)
+    # Carbon 热键后端是 Objective-C++，单独成库，避免影响主目标的 PCH
+    add_library(quemusic_hotkey_mac STATIC
+        cpp/platform/hotkeys/MacHotkeyBackend.h
+        cpp/platform/hotkeys/MacHotkeyBackend.mm)
+    target_include_directories(quemusic_hotkey_mac PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/cpp/platform/hotkeys)
+    target_compile_options(quemusic_hotkey_mac PRIVATE "-fobjc-arc")
+    target_link_libraries(quemusic_hotkey_mac PUBLIC Qt6::Gui "-framework Carbon")
+    target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_hotkey_mac)
+elseif(UNIX AND X11_FOUND)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_HAS_X11)
+    target_link_libraries(${PROJECT_NAME} PRIVATE X11::X11)
 endif()
 
 # Windows：SMTC 互操作（runtimeobject）与应用身份注册（COM / 注册表）

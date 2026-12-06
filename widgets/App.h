@@ -15,6 +15,7 @@ class QQmlComponent;
 class QQmlEngine;
 class QJSEngine;
 class QQuickWindow;
+class GlobalShortcutManager;
 class MediaSession;
 class SystemTrayManager;
 
@@ -80,6 +81,7 @@ private:
     QPointer<QQuickWindow> m_window;
     SystemTrayManager *m_tray = nullptr;
     MediaSession *m_media = nullptr;
+    GlobalShortcutManager *m_hotkeys = nullptr;
     QWindow::Visibility m_restoreVisibility = QWindow::Windowed;
     QRect m_normalGeometry;
     QRect m_pendingGeometry;

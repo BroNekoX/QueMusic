@@ -21,6 +21,7 @@ class AudioEngine;
 class Config;
 class DesktopWidgetsController;
 class DownloadManager;
+class GlobalShortcutManager;
 class IpcServer;
 class MediaSession;
 class MusicApiService;
@@ -47,6 +48,7 @@ public:
 private:
     void initTray();
     void initMediaSession();
+    void initGlobalShortcuts();
     void saveLastSong();
     void playStartupFile(const QString &startupFile);
     void handleAppHello(QLocalSocket *client, qint64 id, const QCborMap &params);
@@ -70,6 +72,7 @@ private:
 
     MediaSession *m_mediaSession = nullptr;
     SystemTrayManager *m_tray = nullptr;
+    GlobalShortcutManager *m_hotkeys = nullptr;
     PlaybackRpcHandler *m_playbackRpc = nullptr;
     ApiRpcHandler *m_apiRpc = nullptr;
     DesktopWidgetsController *m_desktopWidgets = nullptr;

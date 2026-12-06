@@ -35,6 +35,9 @@ public:
     void applySnapshot(const QCborMap &snapshot);
 
 // 预处理设置项，让他编译生成设置项内容
+// openOsHotkey/osHotkeys（系统全局快捷键）：总开关默认关（参照网易云/QQ音乐，避免静默劫持
+// 系统按键）；键位为 JSON：{"play":{"key":"Ctrl+Alt+P","enabled":true},...}，动作表单一
+// 事实源在 GlobalShortcutManager::actions()，缺省条目回退默认键位且启用
 #define QUE_MUSIC_OPTIONS(set) \
     set(bool, closeToManage, false) \
     set(int, trayLeftClickAction, 1) \
@@ -46,6 +49,8 @@ public:
     set(bool, autoUpdate, false) \
     set(QStringList, searchList, QStringList()) \
     set(bool, openShortCut, true) \
+    set(bool, openOsHotkey, false) \
+    set(QString, osHotkeys, QStringLiteral("{}")) \
     set(bool, picCache, false) \
     set(int, soundQuality, 1) \
     set(bool, autoPlay, true) \
@@ -143,6 +148,16 @@ public:
     Q_INVOKABLE void refreshStreamCacheUsage();
     Q_INVOKABLE void clearStreamCache();
 
+    // 系统全局快捷键注册状态（运行时信息，不落盘）：结构 {"backend": 后端名, "actions":
+    // {动作id: registered/failed/off/unset/unsupported}}。宿主进程由 GlobalShortcutManager
+    // 写入并经 optionChanged → ConfigChanged 广播到 UI 客户端；UI 进程只读（applyRemoteValue 接收）
+    Q_PROPERTY(QVariantMap osHotkeyStatus READ osHotkeyStatus WRITE set_osHotkeyStatus NOTIFY osHotkeyStatusChanged FINAL)
+    QVariantMap osHotkeyStatus() const { return m_osHotkeyStatus; }
+    void set_osHotkeyStatus(const QVariantMap &status);
+
+    // 全局快捷键动作表（id + 默认键位），供设置页渲染；单一事实源在 GlobalShortcutManager::actions()
+    Q_INVOKABLE QVariantList osHotkeyActions() const;
+
 signals:
     void optionChanged(const QString &key, const QVariant &value);
 #define QUE_MUSIC_SIGNAL(TYPE, NAME, DEFAULT) void NAME##Changed();
@@ -150,6 +165,7 @@ signals:
     QUE_MUSIC_STREAM_CACHE_OPTIONS(QUE_MUSIC_SIGNAL)
 #undef QUE_MUSIC_SIGNAL
     void streamCacheUsageChanged();
+    void osHotkeyStatusChanged();
 
 private:
     explicit Config(QObject *parent = nullptr);
@@ -165,4 +181,7 @@ private:
 
     // 在线音乐缓存占用字节数（UI 进程专用，不持久化；-1 = 未知/查询失败）
     qint64 m_streamCacheUsageBytes = -1;
+
+    // 系统全局快捷键注册状态（宿主写入 / UI 接收，不持久化）
+    QVariantMap m_osHotkeyStatus;
 };

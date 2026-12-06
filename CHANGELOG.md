@@ -5,6 +5,20 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### ⌨️ 系统全局快捷键
+- 新增系统级全局快捷键（参照网易云/QQ音乐形态）：无论本应用是否聚焦（甚至仅托盘播放），
+  都可用快捷键控制播放；应用内快捷键行为不变
+- 支持 10 个播放类动作：播放/暂停、上一首/下一首、音量增大/减小、快退/快进、静音切换、
+  A-B 片段循环、收藏当前曲目（收藏在 daemon 侧直接落库，不开窗）
+- 平台后端：Windows RegisterHotKey / macOS Carbon RegisterEventHotKey（无需辅助功能授权）/
+  X11 GrabKey（Wayland 自动退化为不支持），注册状态实时同步到设置页（含「注册失败」提示）
+- 设置页新增「系统全局快捷键」区块：总开关（默认关闭）+ 键位录制/重置/单动作开关，
+  冲突校验（需带 Ctrl/Alt 修饰键、跨动作键位重复拒绝）
+- 快捷键注册于 daemon 进程：主窗口关闭后托盘播放仍可被系统键控制；macOS 键码表移植自
+  QHotkey（MIT，见 THIRD_PARTY_NOTICES.md）
+
 ## [0.9.0] - 2026-12-04
 
 ### 🏗️ 多进程架构（Daemon）
