@@ -489,10 +489,16 @@ void App::collapseToTray()
     });
     window->deleteLater();
 
+    // 与 DaemonHost 的 AppUiClosing 路径同一策略：提示每个安装周期只弹一次（持久化
+    // 标记说明见 DaemonHost::onRequestReceived）；m_trayTipShown 仅作会话内缓存。
     if (!isUiClient() && !m_trayTipShown && trayAvailable()) {
         m_trayTipShown = true;
-        showTrayMessage(QStringLiteral("QueMusic"),
-                        QStringLiteral("已最小化到系统托盘，点击托盘图标可恢复"));
+        if (!AppSettings::get<bool>(QStringLiteral("App"), "trayTipShown", false)) {
+            AppSettings::setValue(QStringLiteral("App"), QStringLiteral("trayTipShown"), true);
+            AppSettings::sync();
+            showTrayMessage(QStringLiteral("QueMusic"),
+                            QStringLiteral("已最小化到系统托盘，点击托盘图标可恢复"));
+        }
     }
 }
 

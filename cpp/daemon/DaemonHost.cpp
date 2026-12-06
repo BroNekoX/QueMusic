@@ -407,10 +407,17 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
     if (method == IpcMethod::AppUiClosing) {
         m_gracefulClosingClients.insert(client);
         AppSettings::sync();
+        // 托盘提示每个安装周期只弹一次：标记持久化在 AppSettings（每个用户配置环境一次，
+        // 重装/升级不重置，清配置才会重弹）；m_trayTipShown 仅作会话内缓存，避免重复读盘。
+        // 若日后改成"升级后再提醒一次"，把 key 换成 trayTipShown/<版本号> 并清理旧键即可。
         if (!m_trayTipShown && m_tray && m_tray->available()) {
             m_trayTipShown = true;
-            m_tray->showMessage(QStringLiteral("QueMusic"),
-                                QStringLiteral("已最小化到系统托盘，点击托盘图标可恢复"));
+            if (!AppSettings::get<bool>(QStringLiteral("App"), "trayTipShown", false)) {
+                AppSettings::setValue(QStringLiteral("App"), QStringLiteral("trayTipShown"), true);
+                AppSettings::sync(); // 立即落盘，daemon 被强杀也不丢标记
+                m_tray->showMessage(QStringLiteral("QueMusic"),
+                                    QStringLiteral("已最小化到系统托盘，点击托盘图标可恢复"));
+            }
         }
         if (id != 0)
             m_server->sendResponse(client, id, true);
