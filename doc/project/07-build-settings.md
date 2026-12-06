@@ -80,7 +80,7 @@
 | `cpp/audio/` | `AudioEngine`、`AudioDsp`、`FfmpegDecoder`、`PitchShifter`、`TimeStretch`（.cpp+.h）＋ 纯头 `AudioRing.h`、`AudioSpectrumSink.h` |
 | `api/` | `MusicApiService`、`OnlineListModel`、`NeteaseCloudApi`、`KugouApi`、`BilibiliApi`（.cpp+.h）＋ 纯头 `ApiCommon.h` |
 
-**RESOURCES**：`resources/window-bar/*.svg`（close/closed、airplay/airplayd、maximize/maximized、minimize/minimized、restore/restored、return/returnd、setting/settingd）、`resources/icon.ico`、`resources/icon.png`、`resources/loader.gif`、`resources/pic/{back1,back2,back3}.jpg`、`resources/pic/cloudRainbow.png`、`resources/app/{header.png,rainbowMusicIcon.jpg,musicpic.png,cd.png,cdpoint.png}`、`resources/app/icons/{qticon.png,qwk.png}`、`resources/fonts/{feather.ttf,Figtree.otf}`
+**RESOURCES**：`resources/window-bar/*.svg`（close/closed、airplay/airplayd、maximize/maximized、minimize/minimized、restore/restored、return/returnd、setting/settingd）、`resources/icon.ico`、`resources/icon.png`、`resources/loader.gif`、`resources/pic/{back1,back2,back3}.jpg`、`resources/pic/cloudRainbow.png`、`resources/app/{header.png,rainbowMusicIcon.jpg,cd.png,cdpoint.png}`、`resources/app/icons/{qticon.png,qwk.png}`、`resources/fonts/{feather.ttf,Figtree.otf}`
 
 **QML 单例声明**（`set_source_files_properties(... QT_QML_SINGLETON_TYPE TRUE)`，共 10 个）：
 `components/{Style,Theme,Config,ShortCut,Options,Playback,Fonts}.qml`、`lyricsui/{LyricsFreeConfig,Lyrics3DConfig}.qml`

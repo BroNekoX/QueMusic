@@ -226,7 +226,6 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         resources/app/rainbowMusicIcon.jpg
         resources/fonts/feather.ttf
         resources/fonts/Figtree.otf
-        resources/app/musicpic.png
         resources/app/cd.png
         resources/app/cdpoint.png
         resources/app/icons/qticon.png

@@ -42,7 +42,7 @@
 
 namespace {
 
-constexpr char kFallbackCoverPath[] = ":/QueMusic/resources/app/musicpic.png";
+constexpr char kFallbackCoverPath[] = ":/QueMusic/resources/app/rainbowMusicIcon.jpg";
 
 // 封面解码像素上限：在线封面原始尺寸可达 3000~4000px，全尺寸 ARGB32 解码会产生
 // 36~64MB 的单块脏内存；libmalloc 释放后仍把大块区域保留为脏页（等内存压力才归还），

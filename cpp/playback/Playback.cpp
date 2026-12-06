@@ -376,7 +376,7 @@ void Playback::openLocal(const QueueTrack &track, const QString &localPath)
     // 列表里已提取过的封面直接复用，避免等异步元数据才有图
     const QString cachedCover = m_cover->cachedCover(path);
     m_engine.setUrlStr(cachedCover.isEmpty()
-                           ? QStringLiteral("qrc:/QueMusic/resources/app/musicpic.png")
+                           ? QStringLiteral("qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg")
                            : cachedCover);
     m_engine.playSource(QUrl::fromLocalFile(path), {}, m_fadeEnabled ? m_fadeMs : 0);
     if (m_api)
@@ -417,7 +417,7 @@ void Playback::openWebDav(const QueueTrack &track)
     const QString cached = WebDavCache::cachedAudioFor(track.path);
     if (!cached.isEmpty()) {
         setLocalLyricsRequestPath(cached);
-        m_engine.setUrlStr(QStringLiteral("qrc:/QueMusic/resources/app/musicpic.png"));
+        m_engine.setUrlStr(QStringLiteral("qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"));
         m_engine.playSource(QUrl::fromLocalFile(cached), {}, m_fadeEnabled ? m_fadeMs : 0);
         if (m_api)
             m_api->readLocalMetadataAsync(cached);
@@ -439,7 +439,7 @@ void Playback::openWebDav(const QueueTrack &track)
 
     setLocalLyricsRequestPath(QString());
     m_engine.setUrlStr(coverUrl.isEmpty()
-                           ? QStringLiteral("qrc:/QueMusic/resources/app/musicpic.png")
+                           ? QStringLiteral("qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg")
                            : coverUrl);
     const QVariantMap headers = auth.isEmpty()
         ? QVariantMap()
@@ -775,7 +775,7 @@ void Playback::adoptAuto(int index, const QString &path)
     if (autoCover.isEmpty() && track.source < 0)
         autoCover = m_cover->cachedCover(localFile(track.path));
     m_engine.setUrlStr(autoCover.isEmpty()
-                           ? QStringLiteral("qrc:/QueMusic/resources/app/musicpic.png")
+                           ? QStringLiteral("qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg")
                            : autoCover);
     m_engine.setSourceHeaders({});
 
@@ -1282,7 +1282,7 @@ void Playback::onLocalCoverReady(const QString &filePath, const QString &coverUr
     if (!cover.isEmpty())
         m_engine.setUrlStr(cover);
     else if (m_jsonCover.isEmpty())
-        m_engine.setUrlStr(QStringLiteral("qrc:/QueMusic/resources/app/musicpic.png"));
+        m_engine.setUrlStr(QStringLiteral("qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"));
 }
 
 void Playback::onWebDavCached(const QString &url, const QString &localPath)
@@ -1335,7 +1335,7 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
     setLocalLyricsRequestPath(QString());
     m_engine.setNoTitle(title);
     m_jsonCover.clear();
-    m_engine.setUrlStr(cover.isEmpty() ? QStringLiteral("qrc:/QueMusic/resources/app/musicpic.png") : cover);
+    m_engine.setUrlStr(cover.isEmpty() ? QStringLiteral("qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg") : cover);
     m_engine.setSourceHeaders({});
     if (m_api) {
         m_api->setLyricsData({});

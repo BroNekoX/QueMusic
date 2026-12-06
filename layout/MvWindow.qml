@@ -86,7 +86,7 @@ Window {
         anchors.fill: parent
         source: MusicApi.mvCover.length > 0
                 ? MusicApi.mvCover
-                : "qrc:/QueMusic/resources/app/musicpic.png"
+                : "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"
         fillMode: Image.PreserveAspectCrop
         sourceSize.width: 640
         opacity: 0.4

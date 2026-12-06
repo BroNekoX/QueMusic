@@ -55,7 +55,7 @@ Rectangle {
             currentIndex: () => MusicApi.lyricIndex,
             title: () => Playback.musicTitle,
             artist: () => Playback.musicArtist,
-            coverUrl: () => Playback.player.urlStr || "qrc:/QueMusic/resources/app/musicpic.png",
+            coverUrl: () => Playback.player.urlStr || "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg",
             mainColor: () => musicControlMax.mainColor,
             secondColor: () => musicControlMax.secondColor,
             thirdColor: () => musicControlMax.thirdColor,

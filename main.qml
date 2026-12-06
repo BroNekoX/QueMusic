@@ -787,7 +787,7 @@ Window {
     }
     QOptionDialog {
         id: picWatch
-        property string source: "qrc:/QueMusic/resources/app/musicpic.png"
+        property string source: "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"
         property string fileName: "Picture.png"
         title: "查看图片"
         cancelText: "保存"
