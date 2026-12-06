@@ -38,6 +38,12 @@ AbstractButton {
             Options.mainTip.visible = false;
         }
     }
+
+    // 悬停期间 tipText 变化（如播放模式按钮点击切换后）立即刷新气泡文案
+    onTipTextChanged: {
+        if(hovered && tipEnabled)
+            Options.mainTip.text = tipText
+    }
     
     background: Rectangle {
         width: root.width
