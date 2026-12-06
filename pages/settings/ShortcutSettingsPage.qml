@@ -286,11 +286,19 @@ QScrollView {
             }
         }
 
-        // 按键捕获器（隐藏）
+        // 按键捕获器（录制横幅：固定悬浮在页面视口顶部，不随列表滚动、不顶开下方内容）
         Rectangle {
             id: keyCapture
-            height: page.isRecording ? 60 : 0
+            // Flickable 的直接子项会被放进 contentItem 随内容滚动；录制横幅要固定在视口顶部
+            // （类似网页 fixed），创建后把父项改挂到 Flickable 本体并抬高 z 盖在内容上
+            Component.onCompleted: parent = page
+            z: 20
             width: page.standWidth
+            height: 60
+            x: (parent.width - width) / 2
+            // 落点避开窗口顶部的 toast（QWarn 落在窗口 y≈70–106）：页面从窗口 y=60 起，
+            // 页内 64 → 窗口 y≈124，与 toast 底部留出间距
+            y: page.isRecording ? 64 : -80   // 非录制时收起到视口外，录制时从顶部滑入
             color: Theme.fontColor
             border.width: 1
             border.color: Theme.sideColor
@@ -300,7 +308,7 @@ QScrollView {
             opacity: page.isRecording ? 1 : 0 // 透明，不干扰界面
             enabled: page.isRecording   // 仅在录制时启用
             Behavior on opacity { NumberAnimation { duration: 120 } }
-            Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
             Keys.onPressed: (event) => {
                 if (!page.isRecording) return;
                 // 按 Esc 取消
