@@ -379,6 +379,11 @@ Window {
         z: 5
         property int maxLyricType: 0
 
+        // 主内容区点击空白处失焦：主页/文件/收藏等页面的搜索框（QTextField）
+        // 点列表项、按钮时焦点不转移，残留焦点让键盘输入继续打进搜索框；
+        // 设置视图（独立 Loader）与各弹窗（Overlay）覆盖不到，各自另挂
+        QTapClearFocus {}
+
         Connections {
             target: Options
             function onChangeTheme(): void {

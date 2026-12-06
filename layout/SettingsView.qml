@@ -36,30 +36,9 @@ Item {
         fillMode: Image.PreserveAspectCrop
     }
 
-    // 点击空白处失焦：被动 TapHandler（passive grab 不消费点击，各控件照常响应，
-    // 按压点移动超拖拽阈值 tap 自动取消，滑杆/滚动不会误触发）。设置页周围的
-    // 按钮（AbstractButton 默认 NoFocus）、卡片（Rectangle 不处理鼠标）、导航
-    // （TapHandler）点击时都不抢焦点，输入框失焦后 editingFinished 才会提交。
-    // 清焦必须置 activeFocusItem.focus = false：contentItem 是 FocusScope，
-    // forceActiveFocus 会把焦点转发回原聚焦子项（实测清不掉）。
-    // 注意不能用 saypick 式「焦点是 TextInput 就跳过」的判断——Templates 的
-    // TextField 本身就是 TextInput 子类，该判断永远命中；这里改判「点击点是否
-    // 在聚焦框内」：在框内＝刚点了这个输入框（或点了另一个输入框、press 阶段
-    // 焦点已转移），不动；在框外＝残留焦点，清掉。快捷键录制中不抢焦点。
-    TapHandler {
-        onTapped: {
-            if (Options.recordingShortCut)
-                return
-            const win = settingsView.Window.window
-            const fi = win ? win.activeFocusItem : null
-            if (!fi || !(fi instanceof TextInput || fi instanceof TextEdit))
-                return
-            const lp = fi.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
-            if (lp.x >= 0 && lp.y >= 0 && lp.x <= fi.width && lp.y <= fi.height)
-                return
-            fi.focus = false
-        }
-    }
+    // 点击空白处失焦：设置视图浮在 mainLayout 之上（独立 Loader），弹窗也在
+    // Overlay 上，都需要各自的失焦 handler，逻辑收敛在共享组件里
+    QTapClearFocus {}
 
     // 登录成功自动收起面板
     Connections {
@@ -210,7 +189,7 @@ Item {
                         radius: 8
                         color: Theme.primaryColor
                         border.color: Theme.secondaryColor
-                        border.width: 1
+                        border.width: 2
                     }
                 }
 
@@ -231,7 +210,7 @@ Item {
                             radius: 8
                             color: Theme.primaryColor
                             border.color: Theme.secondaryColor
-                            border.width: 1
+                            border.width: 2
                         }
                     }
 
@@ -303,7 +282,7 @@ Item {
                         radius: 8
                         color: Theme.primaryColor
                         border.color: Theme.secondaryColor
-                        border.width: 1
+                        border.width: 2
                     }
                 }
 
@@ -441,7 +420,7 @@ Item {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
             QButton {
@@ -498,13 +477,17 @@ Item {
                 width: parent.width
                 isBigItem: true
 
-                QInput {
+                QTextField {
                     id: serverField
                     y: 40
                     width: parent.width
                     height: 36
-                    inputText: Config.pluginServer
-                    onInputTextChanged: serverDialog.serverText = inputText;
+                    leftPadding: 12
+                    font.pixelSize: Style.textmain
+                    verticalAlignment: Text.AlignVCenter
+                    text: Config.pluginServer
+                    placeholderText: "插件索引 JSON 的 URL"
+                    onTextChanged: serverDialog.serverText = text;
                 }
             }
 
@@ -516,7 +499,7 @@ Item {
                 buttonColor: Theme.secondaryColor
                 borderColor: Theme.sideColor
                 borderWidth: 1
-                onClicked: serverField.inputText = PluginMarket.defaultSourceUrl
+                onClicked: serverField.text = PluginMarket.defaultSourceUrl
             }
         }
     }

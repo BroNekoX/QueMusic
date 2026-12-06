@@ -44,7 +44,7 @@ TextField {
         implicitHeight: 36
         radius: Style.labelRadius
         color: Theme.primaryColor
-        border.width: 1
+        border.width: 2
         border.color: root.activeFocus ? Theme.themeColor : Theme.sideColor
     }
 }

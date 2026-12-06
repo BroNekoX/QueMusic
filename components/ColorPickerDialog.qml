@@ -18,7 +18,7 @@ QOptionDialog {
     property real sat: 0.9
     property real val: 0.8
     // options 由 Loader 延迟加载，外部拿不到其中的 id，
-    // 因此用该属性作为十六进制文本的唯一数据源，组件内部再同步给 QInput。
+    // 因此用该属性作为十六进制文本的唯一数据源，组件内部再同步给输入框。
     property string hexText: "#7E57C2"
 
     signal accepted()
@@ -64,7 +64,7 @@ QOptionDialog {
             hueSlider.value = Math.round(root.hue * 359);
             satSlider.value = Math.round(root.sat * 100);
             valSlider.value = Math.round(root.val * 100);
-            hexInput.inputText = root.hexText;
+            hexInput.text = root.hexText;
         }
 
         // root 属性变化时同步到 UI 控件
@@ -80,8 +80,8 @@ QOptionDialog {
                 valSlider.value = Math.round(root.val * 100);
             }
             function onHexTextChanged(): void {
-                if (hexInput.inputText !== root.hexText)
-                    hexInput.inputText = root.hexText;
+                if (hexInput.text !== root.hexText)
+                    hexInput.text = root.hexText;
             }
         }
 
@@ -245,15 +245,20 @@ QOptionDialog {
                 border.color: Theme.sideColor
             }
 
-            QInput {
+            QTextField {
                 id: hexInput
                 width: parent.width - 68
+                height: 36
+                leftPadding: 12
+                font.pixelSize: Style.textmain
+                verticalAlignment: Text.AlignVCenter
+                placeholderText: "#RRGGBB"
                 // 用户输入时回写 root.hexText（不规范化，避免打断输入）
-                onInputTextChanged: {
-                    if (inputText !== root.hexText)
-                        root.hexText = inputText;
+                onTextChanged: {
+                    if (text !== root.hexText)
+                        root.hexText = text;
                 }
-                onEntered: root.applyHex()
+                onAccepted: root.applyHex()
             }
         }
     }

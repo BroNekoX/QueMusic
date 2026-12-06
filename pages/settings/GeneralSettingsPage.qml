@@ -108,7 +108,7 @@ QScrollView {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
 
@@ -162,7 +162,7 @@ QScrollView {
                         radius: 8
                         color: Theme.primaryColor
                         border.color: Theme.secondaryColor
-                        border.width: 1
+                        border.width: 2
                     }
                 }
                 QButton {
@@ -188,7 +188,7 @@ QScrollView {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
 
@@ -214,7 +214,7 @@ QScrollView {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
 
