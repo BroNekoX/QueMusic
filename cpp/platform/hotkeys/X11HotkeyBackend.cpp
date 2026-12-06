@@ -129,9 +129,9 @@ bool X11HotkeyBackend::x11KeyCode(Qt::Key key, unsigned long *keysym)
 {
     unsigned long sym = 0;
     if (key >= Qt::Key_A && key <= Qt::Key_Z)
-        sym = XK_a + unsigned long(key) - unsigned long(Qt::Key_A);
+        sym = XK_a + static_cast<unsigned long>(key) - static_cast<unsigned long>(Qt::Key_A);
     else if (key >= Qt::Key_0 && key <= Qt::Key_9)
-        sym = XK_0 + unsigned long(key) - unsigned long(Qt::Key_0);
+        sym = XK_0 + static_cast<unsigned long>(key) - static_cast<unsigned long>(Qt::Key_0);
     else {
         switch (key) {
         case Qt::Key_Space: sym = XK_space; break;
@@ -171,7 +171,7 @@ bool X11HotkeyBackend::x11KeyCode(Qt::Key key, unsigned long *keysym)
         default: break;
         }
         if (!sym && key >= Qt::Key_F1 && key <= Qt::Key_F12)
-            sym = XK_F1 + unsigned long(key) - unsigned long(Qt::Key_F1);
+            sym = XK_F1 + static_cast<unsigned long>(key) - static_cast<unsigned long>(Qt::Key_F1);
     }
     if (!sym)
         return false;
