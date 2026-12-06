@@ -164,13 +164,22 @@ QScrollView {
                         font.pixelSize: Style.textmain
                         text: String(Config.streamCacheLimitMb)
                         validator: IntValidator { bottom: 128; top: 16384 }
-                        // 失焦/回车确认才写入，避免每敲一个键就同步一次；越界值由 setter 收敛后回显
-                        onEditingFinished: {
+                        function commitLimit(): void {
                             const v = parseInt(text, 10)
                             if (!Number.isNaN(v))
                                 Config.streamCacheLimitMb = v
                             text = String(Config.streamCacheLimitMb)
                         }
+                        // 失焦/回车确认才写入，避免每敲一个键就同步一次；越界值由 setter 收敛后回显
+                        onEditingFinished: commitLimit()
+                        // editingFinished 在「点到另一个输入框」这类 press 阶段自然失焦时不发
+                        // （实测 Qt 6.12），这里兜住所有失焦路径；重复调用由 Config setter
+                        // 的同值早退吸收
+                        onActiveFocusChanged: if (!activeFocus) commitLimit()
+                        // 兜底：点「返回」/Esc 直接退出时设置视图整棵销毁，焦点从未离开，
+                        // editingFinished/失焦都不会触发（Qt Quick 隐藏/销毁项不清焦点），
+                        // 销毁前把已编辑的值提交，否则下次进入回显旧值
+                        Component.onDestruction: commitLimit()
                     }
                     Connections {
                         target: Config
