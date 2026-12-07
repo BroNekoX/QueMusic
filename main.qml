@@ -147,6 +147,16 @@ Window {
             mainLayout.forceActiveFocus();
         }
     }
+    // macOS 惯例 ⌘W 关窗（StandardKey.Close 在 Win/Linux 解析为 Ctrl+W）：
+    // 走 onClosing → App.requestClose()，与标题栏关闭按钮同路径、遵守
+    // closeToManage。刻意用默认 WindowShortcut 上下文（勿改 ApplicationShortcut）：
+    // 只在主窗口为活动窗口时生效，MV 窗口/悬浮歌词聚焦时不会误关主窗口。
+    Shortcut {
+        sequence: StandardKey.Close
+        context: Qt.WindowShortcut
+        enabled: !Options.recordingShortCut
+        onActivated: window.close()
+    }
     // 键位与开关都走设置页（ShortCut / globalShortcut*）
     Instantiator {
         model: [
