@@ -208,8 +208,18 @@ void DaemonHost::showUi()
 
     if (m_server && hasActiveUiClient()) {
         for (QLocalSocket *client : std::as_const(m_uiClients)) {
-            if (client && !m_gracefulClosingClients.contains(client))
+            if (client && !m_gracefulClosingClients.contains(client)) {
+#if defined(Q_OS_WIN)
+                // 前台资格链：托盘点击/媒体键/快捷键的前台资格此刻在本 daemon 进程，
+                // 而主窗口在 UI 进程——投递 AppRaise 前必须转授，否则 UI 侧
+                // SetForegroundWindow 被系统拒绝，主窗口留在底层且任务栏图标闪烁。
+                // 新起 UI 进程的分支末尾已有同款调用；失败（无输入触发的唤起）静默即可。
+                const qint64 clientPid = m_uiClientPids.value(client);
+                if (clientPid > 0)
+                    AllowSetForegroundWindow(static_cast<DWORD>(clientPid));
+#endif
                 m_server->sendEvent(client, IpcEvent::AppRaise);
+            }
         }
         return;
     }
@@ -334,11 +344,16 @@ void DaemonHost::playStartupFile(const QString &startupFile)
 
 void DaemonHost::handleAppHello(QLocalSocket *client, qint64 id, const QCborMap &params)
 {
-    Q_UNUSED(params);
     if (!m_server || !client)
         return;
 
     m_uiClients.insert(client);
+    // 记录客户端 PID：Windows 上 showUi 唤起主窗口前需向前台资格转授提供目标进程
+    const qint64 clientPid = params.value(QStringLiteral("pid")).toInteger(0);
+    if (clientPid > 0)
+        m_uiClientPids.insert(client, clientPid);
+    else
+        m_uiClientPids.remove(client);
     m_gracefulClosingClients.remove(client);
     // UI 进程握手完成，解除 showUi 的启动挂起守卫
     m_uiLaunchClock.invalidate();
@@ -374,6 +389,7 @@ void DaemonHost::onClientConnected(QLocalSocket *client)
 void DaemonHost::onClientDisconnected(QLocalSocket *client)
 {
     const bool wasUi = m_uiClients.remove(client);
+    m_uiClientPids.remove(client);
     const bool graceful = m_quitting || m_gracefulClosingClients.remove(client);
 
     if (wasUi && !graceful) {

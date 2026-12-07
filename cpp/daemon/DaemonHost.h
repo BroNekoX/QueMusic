@@ -9,6 +9,7 @@
 
 #include <QCborMap>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -79,6 +80,9 @@ private:
 
     QTimer m_heartbeatTimer;
     QSet<QLocalSocket *> m_uiClients;
+    // 各 UI 客户端 AppHello 握手时上报的进程 PID：Windows 上 showUi 唤起主窗口
+    // 前须把托盘点击获得的前台资格转授给 UI 进程（见 showUi 的 Q_OS_WIN 分支）
+    QHash<QLocalSocket *, qint64> m_uiClientPids;
     QSet<QLocalSocket *> m_gracefulClosingClients;
     // 已 startDetached UI 进程但尚未等到其 AppHello 握手期间为 valid：
     // 这段窗口内的再次唤起请求直接忽略，避免快速连点托盘拉起多个 UI 进程

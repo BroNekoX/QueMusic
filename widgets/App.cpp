@@ -28,6 +28,8 @@
 
 #if defined(Q_OS_MACOS)
 #include "platform/mac/MacAppLifecycle.h"
+#elif defined(Q_OS_WIN)
+#include "platform/WindowsForeground.h"
 #endif
 
 namespace {
@@ -385,7 +387,13 @@ void App::showMainWindow()
             m_window->showNormal();
         m_window->raise();
         m_window->requestActivate();
-#if defined(Q_OS_MACOS)
+#if defined(Q_OS_WIN)
+        // 双进程模式下唤起请求经 daemon IPC 转发，UI 进程通常不持有前台资格，
+        // raise/requestActivate 会被系统拒绝（主窗口留在底层、任务栏图标闪烁）。
+        // daemon 侧已在 AppRaise 前转授资格，这里再以原生激活兜底，单进程模式与
+        // 资格转授失效的时序场景一并覆盖。
+        WindowsForeground::activateWindow(m_window);
+#elif defined(Q_OS_MACOS)
         MacAppLifecycle::activateApplication();
 #endif
         return;
@@ -431,7 +439,10 @@ void App::showMainWindow()
 
     m_window->raise();
     m_window->requestActivate();
-#if defined(Q_OS_MACOS)
+#if defined(Q_OS_WIN)
+    // 新建窗口同样可能经托盘/快捷键唤起：理由与上方可见分支相同
+    WindowsForeground::activateWindow(m_window);
+#elif defined(Q_OS_MACOS)
     MacAppLifecycle::activateApplication();
 #endif
 }

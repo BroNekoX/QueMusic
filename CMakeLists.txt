@@ -364,6 +364,8 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         widgets/SystemTrayManager.h
         cpp/platform/WindowsAppIdentity.cpp
         cpp/platform/WindowsAppIdentity.h
+        cpp/platform/WindowsForeground.cpp
+        cpp/platform/WindowsForeground.h
         cpp/audio/AudioEngine.cpp
         cpp/audio/AudioEngine.h
         cpp/audio/AudioDsp.cpp
