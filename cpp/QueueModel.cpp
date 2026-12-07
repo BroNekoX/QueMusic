@@ -57,7 +57,7 @@ bool readPlaylist(QSqlDatabase &db, int id, QString &name, QVector<QueueTrack> &
         QueueTrack track;
         track.name = query.value(0).toString();
         track.path = query.value(1).toString();
-        track.songer = query.value(2).toString();
+        track.artist = query.value(2).toString();
         track.source = query.value(3).toInt();
         songs.append(track);
     }
@@ -229,7 +229,7 @@ QVariant PlaylistPreviewModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case NameRole:   return song.name;
     case PathRole:   return song.path;
-    case SongerRole: return song.songer;
+    case ArtistRole: return song.artist;
     case SourceRole: return song.source;
     default:         return {};
     }
@@ -240,7 +240,7 @@ QHash<int, QByteArray> PlaylistPreviewModel::roleNames() const
     return {
         {NameRole, "name"},
         {PathRole, "path"},
-        {SongerRole, "songer"},
+        {ArtistRole, "artist"},
         {SourceRole, "source"}
     };
 }
@@ -359,7 +359,7 @@ QVariant QueueModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case NameRole:   return track.name;
     case PathRole:   return track.path;
-    case SongerRole: return track.songer;
+    case ArtistRole: return track.artist;
     case SourceRole: return track.source;
     default:         return {};
     }
@@ -370,7 +370,7 @@ QHash<int, QByteArray> QueueModel::roleNames() const
     return {
         {NameRole, "name"},
         {PathRole, "path"},
-        {SongerRole, "songer"},
+        {ArtistRole, "artist"},
         {SourceRole, "source"}
     };
 }
@@ -606,7 +606,7 @@ QCborMap QueueModel::itemToCbor(const QueueTrack &track)
     return {
         {QStringLiteral("name"), track.name},
         {QStringLiteral("path"), track.path},
-        {QStringLiteral("songer"), track.songer},
+        {QStringLiteral("songer"), track.artist},
         {QStringLiteral("source"), track.source}
     };
 }
@@ -616,7 +616,7 @@ QueueTrack QueueModel::itemFromCbor(const QCborMap &map)
     QueueTrack track;
     track.name = map.value(QStringLiteral("name")).toString();
     track.path = map.value(QStringLiteral("path")).toString();
-    track.songer = map.value(QStringLiteral("songer")).toString();
+    track.artist = map.value(QStringLiteral("songer")).toString();
     track.source = int(map.value(QStringLiteral("source")).toInteger(-1));
     return track;
 }
@@ -859,7 +859,7 @@ void QueueModel::savePlaylist(const QString &name)
                     query.bindValue(QStringLiteral(":position"), i);
                     query.bindValue(QStringLiteral(":name"), track.name);
                     query.bindValue(QStringLiteral(":path"), track.path);
-                    query.bindValue(QStringLiteral(":songer"), track.songer);
+                    query.bindValue(QStringLiteral(":songer"), track.artist);
                     query.bindValue(QStringLiteral(":source"), track.source);
                     if (!query.exec()) {
                         DbService::markWriteFailed(query.lastError());

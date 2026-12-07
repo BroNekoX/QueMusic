@@ -488,12 +488,12 @@ Popup {
                 id: listfile
                 required property int index
                 required property string name
-                required property string songer
+                required property string artist
                 required property string path
                 required property int source
                 // 复用时清掉上一行残留的悬停态
                 readonly property string songName: listfile.name || ""
-                readonly property string songArtist: listfile.songer || ""
+                readonly property string songArtist: listfile.artist || ""
                 readonly property bool isCurrent: !playList.previewing && Options.queue.playListIndex === listfile.index
                 height: 60
                 width: ListView.view.width - 12
@@ -618,7 +618,7 @@ Popup {
                         onClicked: {
                             if (listfile.source === -1) { Options.warned("本地歌曲请使用本地收藏", 0); return }
                             Options.favPicker.show({ id: listfile.path, title: listfile.name,
-                                                     artist: listfile.songer, cover: "",
+                                                     artist: listfile.artist, cover: "",
                                                      source: listfile.source, duration: 0 })
                         }
                     }

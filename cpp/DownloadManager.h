@@ -107,9 +107,9 @@ private slots:
 
 private:
     void writeMetadata(const DownloadTask &task);
+    void failCurrentTask(const QString &message);
     void startNextTask();
     void abortCurrentDownload();
-    void failCurrentTask(const QString &message);
     int findTaskById(int id) const;
     int nextTaskId();
     void emitRemoteTaskChange(const QString &op, const DownloadTask &task);

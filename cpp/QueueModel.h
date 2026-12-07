@@ -21,7 +21,7 @@ class QueueModelRemote;
 struct QueueTrack {
     QString name;
     QString path;
-    QString songer;
+    QString artist;
     int source = -1;
 
     bool operator==(const QueueTrack &other) const = default;
@@ -31,7 +31,7 @@ struct QueueTrack {
         QueueTrack track;
         track.name = item.value(QStringLiteral("name")).toString();
         track.path = item.value(QStringLiteral("path")).toString();
-        track.songer = item.value(QStringLiteral("songer")).toString();
+        track.artist = item.value(QStringLiteral("artist")).toString();
         track.source = item.value(QStringLiteral("source"), -1).toInt();
         return track;
     }
@@ -41,7 +41,7 @@ struct QueueTrack {
         return {
             {QStringLiteral("name"), name},
             {QStringLiteral("path"), path},
-            {QStringLiteral("songer"), songer},
+            {QStringLiteral("artist"), artist},
             {QStringLiteral("source"), source}
         };
     }
@@ -107,7 +107,7 @@ public:
     enum Roles {
         NameRole = Qt::UserRole + 1,
         PathRole,
-        SongerRole,
+        ArtistRole,
         SourceRole
     };
 
@@ -153,7 +153,7 @@ public:
     enum Roles {
         NameRole = Qt::UserRole + 1,
         PathRole,
-        SongerRole,
+        ArtistRole,
         SourceRole
     };
     Q_ENUM(Roles)

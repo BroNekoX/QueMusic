@@ -208,7 +208,7 @@ Window {
             width: 40
             height: 40
             visible: root.loading
-            source: "qrc:/QueMusic/resources/loader.gif"
+            source: Options.darkis ? "qrc:/QueMusic/resources/loader-light.gif" : "qrc:/QueMusic/resources/loader-dark.gif"
             playing: root.loading
         }
         Text {

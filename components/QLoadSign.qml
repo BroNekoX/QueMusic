@@ -70,7 +70,7 @@ Item {
         y: 6
         width: root.width - 12
         height: root.height - 12
-        source: "qrc:/QueMusic/resources/loader.gif"
+        source: Options.darkis ? "qrc:/QueMusic/resources/loader-light.gif" : "qrc:/QueMusic/resources/loader-dark.gif"
         playing: root.visible
     }
 }

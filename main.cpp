@@ -327,7 +327,7 @@ static int runSingleProcess(int argc, char *argv[])
 
     const int exitCode = application.exec();
     AppSettings::sync();
-    delete MusicApiService::instance();
+    // 服务挂在 QCoreApplication 下，析构晚于 engine，不能手动 delete
     return exitCode;
 }
 

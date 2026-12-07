@@ -1061,7 +1061,7 @@ void MusicApiService::getComments(const QString &hash, int page, int pageSize, i
 QString MusicApiService::qualityHashFor(const QVariantMap &song) const
 {
     QString base = song.value(ApiCommon::kHash).toString();
-    if (base.isEmpty()) base = song.value("favId").toString();
+    if (base.isEmpty()) base = song.value("songId").toString();
     if (base.isEmpty()) base = song.value("id").toString();
     if (m_soundQuality >= 2) {
         const QString sq = song.value(ApiCommon::kHashSq).toString();
@@ -1082,7 +1082,7 @@ bool MusicApiService::playSong(const QVariantMap &song, int source)
 
     if (isUiClient()) {
         QString baseHash = song.value(ApiCommon::kHash).toString();
-        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("favId")).toString();
+        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("songId")).toString();
         if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("id")).toString();
 
         QString playHash = qualityHashFor(song);
@@ -1116,7 +1116,7 @@ bool MusicApiService::downloadSong(const QVariantMap &song, int source)
 
     if (isUiClient()) {
         QString baseHash = song.value(ApiCommon::kHash).toString();
-        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("favId")).toString();
+        if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("songId")).toString();
         if (baseHash.isEmpty()) baseHash = song.value(QStringLiteral("id")).toString();
 
         QString playHash = qualityHashFor(song);

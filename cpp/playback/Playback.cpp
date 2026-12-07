@@ -344,7 +344,7 @@ void Playback::playIndex(int index)
     m_cursor.note(index);
     m_audioIndex.store(index, std::memory_order_release);
     setMusicTitle(track.name);
-    setMusicArtist(track.songer);
+    setMusicArtist(track.artist);
     setMusicHash(track.path);
     setMusicSource(track.source);
     setLocalLyricsRequestPath(track.source < 0 ? localFile(track.path) : QString());
@@ -759,7 +759,7 @@ void Playback::adoptAuto(int index, const QString &path)
     const QueueTrack track = m_queue.trackAt(row);
     const bool ready = m_next.index == index && m_next.track.path == track.path;
     const QString title = ready && !m_next.title.isEmpty() ? m_next.title : track.name;
-    const QString artist = ready && !m_next.artist.isEmpty() ? m_next.artist : track.songer;
+    const QString artist = ready && !m_next.artist.isEmpty() ? m_next.artist : track.artist;
     const QString cover = ready ? m_next.cover : QString();
 
     m_current = track;
@@ -860,7 +860,7 @@ bool Playback::enqueue(const QString &name, const QString &path,
     QueueTrack track;
     track.name = name;
     track.path = itemPath;
-    track.songer = songer;
+    track.artist = songer;
     track.source = source;
     if (m_remote) {
         m_queue.applyOptimisticAppend(track);
@@ -889,7 +889,7 @@ void Playback::playNext(const QString &name, const QString &path,
     QueueTrack track;
     track.name = name;
     track.path = itemPath;
-    track.songer = songer;
+    track.artist = songer;
     track.source = source;
     const int at = m_queue.playListIndex() + 1;
     m_queue.insertTrack(at, track);
@@ -910,7 +910,7 @@ void Playback::playItem(const QString &name, const QString &path,
         QueueTrack track;
         track.name = name;
         track.path = itemPath;
-        track.songer = songer;
+        track.artist = songer;
         track.source = source;
         m_queue.appendTrack(track);
         index = m_queue.count() - 1;
@@ -1312,7 +1312,7 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
         QueueTrack track;
         track.name = title;
         track.path = hash;
-        track.songer = artist;
+        track.artist = artist;
         track.source = source;
         m_current = track;
         m_appending = true;
@@ -1529,7 +1529,7 @@ void Playback::saveQueue()
         array.append(QJsonObject{
             {QStringLiteral("name"), track.name},
             {QStringLiteral("path"), track.path},
-            {QStringLiteral("songer"), track.songer},
+            {QStringLiteral("songer"), track.artist},
             {QStringLiteral("source"), track.source}
         });
     }
@@ -1555,7 +1555,7 @@ void Playback::loadQueue()
                 QueueTrack track;
                 track.name = object.value(QStringLiteral("name")).toString();
                 track.path = object.value(QStringLiteral("path")).toString();
-                track.songer = object.value(QStringLiteral("songer")).toString();
+                track.artist = object.value(QStringLiteral("songer")).toString();
                 track.source = object.value(QStringLiteral("source")).toInt(-1);
                 if (track.source < 0)
                     track.path = localFile(track.path);
@@ -1593,7 +1593,7 @@ void Playback::restoreLastSong()
         QueueTrack track;
         track.name = config->lastSongName();
         track.path = path;
-        track.songer = config->lastSongArtist();
+        track.artist = config->lastSongArtist();
         track.source = source;
         m_queue.appendTrack(track);
         index = m_queue.count() - 1;
@@ -1604,7 +1604,7 @@ void Playback::restoreLastSong()
     m_queue.setPlayListIndex(index);
     m_cursor.setIndex(index);
     setMusicTitle(track.name);
-    setMusicArtist(track.songer);
+    setMusicArtist(track.artist);
     setMusicHash(track.path);
     setMusicSource(track.source);
     m_engine.setNoTitle(track.name);
