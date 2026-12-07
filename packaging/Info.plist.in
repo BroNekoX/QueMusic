@@ -22,6 +22,12 @@
 	<string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
+	<!-- 双进程架构（launcher/UI 与 daemon 共用同一可执行文件）：
+	     进程出生即 UIElement，daemon 因此永远不会生成 Dock 图标（根治启动时
+	     "第二个无圆点图标"）；UI 进程在显示主窗口前由
+	     MacAppLifecycle::setDockIconVisible(true) 翻回 Regular。 -->
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>
