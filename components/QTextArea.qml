@@ -42,7 +42,7 @@ TextArea {
 
     background: Rectangle {
         color: "transparent"
-        border.width: root.activeFocus ? 2 : 1
+        border.width: 2
         border.color: root.activeFocus ? Theme.themeColor : Theme.sideColor
     }
 }

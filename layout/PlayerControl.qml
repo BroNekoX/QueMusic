@@ -114,8 +114,43 @@ Rectangle {
         padding: 0
         property bool displayAll: hovered || pressed
 
+        // 鼠标在滑条内的位置（悬停预览时气泡跟随它）
+        HoverHandler {
+            id: progressHover
+        }
+
+        // 气泡中心 x：悬停跟鼠标（HoverHandler.point），拖动跟手柄（拖动中手柄即鼠标位置；
+        // HoverHandler 只收 hover 事件，按下拖动时 Slider 独占指针，其 point 不再更新）
+        readonly property real tipCenterX: pressed
+            ? progressHandle.x + progressHandle.width / 2
+            : progressHover.point.position.x
+
+        // 提示文案：拖动显示 seek 目标时间，悬停显示鼠标位置对应的时间
+        readonly property string tipTimeText: {
+            if (pressed) {
+                const target = pendingSeekMs >= 0 ? pendingSeekMs : value
+                return Playback.fmt(target > 0 ? target : 0)
+            }
+            if (Playback.player.duration <= 0)
+                return "00:00"
+            const ratio = width > 0 ? Math.max(0, Math.min(1, progressHover.point.position.x / width)) : 0
+            return Playback.fmt(ratio * Playback.player.duration)
+        }
+
+        // 拖动/点击只在松手时 seek 一次，避免每一步都触发真实 seek 造成卡顿；
+        // pressed 为 false 的 moved 来自键盘步进，保持即时生效。
+        // 用属性捕获最终位置：松手瞬间 value 绑定(pressed ? null : position)会立刻复位
+        property real pendingSeekMs: -1
         onMoved: {
-            Playback.player.position = value
+            pendingSeekMs = value
+            if (!pressed)
+                Playback.player.position = value
+        }
+        onPressedChanged: {
+            if (pressed || pendingSeekMs < 0)
+                return
+            Playback.player.position = pendingSeekMs
+            pendingSeekMs = -1
         }
 
         // 背景轨道
@@ -129,6 +164,7 @@ Rectangle {
 
         // 手柄
         handle: Rectangle {
+            id: progressHandle
             visible: progressSlider.displayAll// ? 1 : 0
             x: progressSlider.leftPadding + progressSlider.visualPosition * (progressSlider.availableWidth-width)
             y: 2
@@ -138,22 +174,26 @@ Rectangle {
             color: "#ffffff"
             border.color: Theme.themeColor
             border.width: 2.5
-            Rectangle {
-                x: Math.max(0, Math.min(progressSlider.width - width, parent.x + parent.width / 2 - width / 2)) - parent.x
-                y: - 32
-                height: 26
-                width: timeText.width + 16
-                color: "#fcfdff"
-                border.width: 2
-                radius: height
-                border.color: "#cccdcf"
-                Text {
-                    id: timeText
-                    anchors.centerIn: parent
-                    text: musicControlMin.mediaTime
-                    font.pixelSize: Style.text
-                    color: "#444547"
-                }
+        }
+
+        // 时间提示气泡：水平跟随鼠标位置并钳制在滑条范围内（不再跟随播放进度手柄）
+        Rectangle {
+            visible: progressSlider.displayAll
+            z: 10
+            x: Math.max(0, Math.min(progressSlider.width - width, progressSlider.tipCenterX - width / 2))
+            y: -30 // 原 handle.y(2) + 相对 handle 的 -32，保持原视觉位置
+            height: 26
+            width: progressTimeText.width + 16
+            color: "#fcfdff"
+            border.width: 2
+            radius: height
+            border.color: "#cccdcf"
+            Text {
+                id: progressTimeText
+                anchors.centerIn: parent
+                text: progressSlider.tipTimeText
+                font.pixelSize: Style.text
+                color: "#444547"
             }
         }
     }
@@ -182,6 +222,7 @@ Rectangle {
                 height: 50
                 fillMode: Image.PreserveAspectCrop
                 visible: false
+                asynchronous: true
                 cache: Config.picCache
                 source: Playback.player.urlStr
                 sourceSize: Qt.size(64, 64)
@@ -216,7 +257,7 @@ Rectangle {
 
             QTip {
                 visible: titleDisplayHover.hovered
-                text: "右键搜索"
+                text: "右键搜索 " + Playback.musicTitle
             }
             TapHandler {
                 acceptedButtons: Qt.AllButtons
@@ -259,7 +300,7 @@ Rectangle {
 
             QTip {
                 visible: artistDisplayHover.hovered
-                text: "右键搜索"
+                text: "右键搜索 " + Playback.musicArtist
             }
             TapHandler {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -472,6 +513,7 @@ Rectangle {
             tipText: "音乐详情"
         }
         SButton {
+            id: volumeBarBtn
             iconCharacter: "\uf043"
             width: 40
             height: 40
@@ -483,8 +525,13 @@ Rectangle {
             onHoveredChanged: {
                 if(hovered) {
                     vcTimer.restart();
+                    hoverCloseTimer.stop(); // 回到按钮上，取消宽限关闭
                 } else {
                     vcTimer.running = false;
+                    // 悬停模式下离开按钮且不在浮窗上：进入关闭宽限。
+                    // 老逻辑关闭判定只挂在浮窗内容上，光标从未进入浮窗就移开时永不关闭
+                    if(volumeControl.visible && volumeControl.hoverMode && !popupHover.hovered)
+                        hoverCloseTimer.restart();
                 }
             }
             onClicked: {
@@ -572,15 +619,25 @@ Rectangle {
         }
     }
 
+    // 悬停模式的关闭宽限：浮窗 enter 动画会从光标下滑过、快速划过也可能瞬间失 hover，
+    // 宽限期内回到浮窗或底部音量按钮就取消关闭
+    Timer {
+        id: hoverCloseTimer
+        interval: 200
+        onTriggered: {
+            if(volumeControl.visible && volumeControl.hoverMode
+               && !popupHover.hovered && !volumeBarBtn.hovered)
+                volumeControl.close();
+        }
+    }
+
     ToolTip {
         id: volumeControl
         parent: Overlay.overlay
         margins: 0
         width: 180
         height: 40
-        verticalPadding: 5
-        leftPadding: 10
-        rightPadding: 40
+        padding: 0 // 内容布局在 contentItem 内手动留边，让保活判定覆盖整个浮窗
         delay: 0
         closePolicy: Popup.CloseOnPressOutside
         x: parent.width - 230
@@ -595,19 +652,45 @@ Rectangle {
             shadowEffect: true
             rectXy: Qt.rect(volumeControl.x, volumeControl.y, 180, 40)
         }
-        contentItem: QSlider {
+        contentItem: Item {
             z: 1
-            to: 100
-            implicitWidth: 130
-            implicitHeight: 36
-            valueText: Math.floor(value)
-            value: Playback.volume * 100
-            onMoved: {
-                Playback.setVolume(value / 100);
+            // 保活判定挂在静音按钮与滑条的共同祖先上：Qt 的 hover 只投递给
+            // 光标下最顶层可 hover 项及其祖先链，兄弟层（如背景）收不到，
+            // 在控件之间移动时祖先的 hovered 不会翻转（已用 qmltest 验证）
+            HoverHandler {
+                id: popupHover
+                onHoveredChanged: {
+                    if(hovered)
+                        hoverCloseTimer.stop();
+                    else if(volumeControl.hoverMode)
+                        hoverCloseTimer.restart();
+                }
             }
-            onHoveredChanged: {
-                if(!hovered && volumeControl.hoverMode) {
-                    volumeControl.close();
+            SButton {
+                id: muteToggle
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: 28
+                height: 28
+                radius: 28
+                buttonColor: "transparent"
+                hoverColor: Theme.hoverColor
+                iconColor: musicControlMin.iconColor
+                iconSize: Style.texticon + 1
+                iconCharacter: Playback.muted || Playback.volume <= 0.001 ? "\uf040" : "\uf043"
+                onClicked: Playback.toggleMute()
+            }
+            QSlider {
+                id: volumeSlider
+                x: 44
+                width: parent.width - x - 40 // 等效原 rightPadding: 40 的右边距
+                height: parent.height
+                to: 100
+                valueText: Math.floor(value)
+                value: Playback.muted ? 0 : Playback.volume * 100
+                onMoved: {
+                    Playback.setVolume(value / 100);
+                    Playback.muted = value <= 0.001;
                 }
             }
         }

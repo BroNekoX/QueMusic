@@ -6,10 +6,10 @@
 
 <p align="center">
   <img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square">
-  <img alt="Qt" src="https://img.shields.io/badge/Qt-6.10.3-41CD52?style=flat-square">
+  <img alt="Qt" src="https://img.shields.io/badge/Qt-6.12.1-41CD52?style=flat-square">
   <img alt="Language" src="https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20QML-orange?style=flat-square">
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square">
-  <img alt="Version" src="https://img.shields.io/badge/Version-0.8.1-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Version-0.9.1-informational?style=flat-square">
   <img alt="Stars" src="https://img.shields.io/github/stars/BroNekoX/QueMusic?style=flat-square">
   <img alt="Release" src="https://img.shields.io/github/v/release/BroNekoX/QueMusic?style=flat-square">
   <img alt="CI" src="https://github.com/BroNekoX/QueMusic/actions/workflows/ci.yml/badge.svg">
@@ -103,7 +103,7 @@ QueMusic 基于SqueUI组件库，SqueUI拥有极致精简的框架，强大的�
 
 - **解码层** — `FfmpegDecoder` 基于 libavformat / libavcodec。解码器固定单线程，避免 FFmpeg 按 CPU 核数额外创建线程上下文与私有缓冲（音频解码并不需要帧级并行）。
 - **缓冲层** — `AudioRing` 在解码线程与音频回调线程之间做无锁环形缓冲，两级之间不需要互斥锁，也不靠拷贝等待。
-- **输出层** — `QAudioSink` 配合自定义 `QIODevice` 驱动设备输出；缓冲时长（`bufferMs`）、输出采样率与输出设备都可在播放中热切换。
+- **输出层** — `QAudioSink` 实时音频回调模式（`start(Callback)` 直连 CoreAudio / WASAPI / PipeWire，使用设备原生最优周期）；输出采样率与输出设备都可在播放中异步热切换。
 - **DSP 全在音频线程内完成**，与 GUI 调度完全解耦：
   - 多段参数均衡器（`AudioDsp`）：增益、Q 值、前置增益、自动余量（auto headroom）
   - 变速（`TimeStretch`）与变调（`PitchShifter`）互相独立：0.25×–4× 倍速可单独开音调补偿，也可单独移调 ±12 半音
@@ -169,7 +169,7 @@ QueMusic 基于SqueUI组件库，SqueUI拥有极致精简的框架，强大的�
 
 ## 跑起来
 
-需要 Qt 6.10+（Multimedia、SQL、ShaderTools）、CMake ≥ 3.24、支持 C++20 的编译器，以及 FFmpeg 开发库。构建走 CMake Presets，Ninja 可选。
+需要 Qt 6.12+（Multimedia、SQL、ShaderTools）、CMake ≥ 3.24、支持 C++20 的编译器，以及 FFmpeg 开发库。构建走 CMake Presets，Ninja 可选。
 
 ```bash
 git clone --recurse-submodules https://github.com/BroNekoX/QueMusic.git
@@ -200,7 +200,7 @@ clone 时忘了带子模块就补一句 `git submodule update --init --recursive
 
 三平台的安装包在 [Releases](https://github.com/BroNekoX/QueMusic/releases)。打包：Windows 用 `windeployqt`，Linux 跑 `bash packaging/build-linux.sh` 出 AppImage，macOS 用 `just mac-bundle` 出 `.dmg`。
 
-用到的东西：Qt 6.10.3、C++20、QML、FFmpeg、TagLib、SQLite、Crypto++、QWindowKit。Release 开了 LTO 和 PCH，QML 走 `qmlcachegen` 预编译。
+用到的东西：Qt 6.12.1、C++20、QML、FFmpeg、TagLib、SQLite、Crypto++、QWindowKit。Release 开了 LTO 和 PCH，QML 走 `qmlcachegen` 预编译。
 
 ### 发布包体积
 
@@ -290,4 +290,4 @@ QueMusic 官方版本始终保持开源与永久免费，没有任何 Pro、Ultr
 
 ---
 
-<sub>最后更新：2026-11-26 · v0.8.1</sub>
+<sub>最后更新：2026-12-06 · v0.9.1</sub>

@@ -3,14 +3,21 @@
 
 #include "SystemTrayManager.h"
 
+#include "Config.h"
+#if defined(Q_OS_MACOS)
+#include "platform/mac/MacTrayMenu.h"
+#endif
+
 #include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QIcon>
 #include <QMenu>
 #include <QSize>
 #include <QStyle>
 #include <QSystemTrayIcon>
+#include <QTimer>
 
 namespace {
 
@@ -19,6 +26,17 @@ QIcon trayIcon()
     QApplication *app = qobject_cast<QApplication *>(QCoreApplication::instance());
     if (!app)
         return {};
+
+#if defined(Q_OS_MACOS)
+    // macOS 菜单栏规范是单色 template 图标（纯黑 + alpha，系统按深浅色模式自动
+    // 反色）；彩色应用图标在菜单栏里非常突兀。剪影由 make-icons.py tray 离线生成
+    // 入库，运行时直接读取；@2x 由 QIcon 按设备像素比自动选用。
+    QIcon trayTemplate;
+    trayTemplate.addFile(QStringLiteral(":/QueMusic/resources/tray-icon.png"), QSize(16, 16));
+    trayTemplate.addFile(QStringLiteral(":/QueMusic/resources/tray-icon@2x.png"), QSize(16, 16));
+    if (!trayTemplate.isNull())
+        return trayTemplate;
+#endif
 
     QIcon icon = app->windowIcon();
     if (!icon.isNull() && !icon.pixmap(QSize(16, 16)).isNull())
@@ -58,19 +76,52 @@ SystemTrayManager::SystemTrayManager(QObject *parent)
     QAction *quitAction = m_menu->addAction(QStringLiteral("退出 QueMusic"));
     connect(quitAction, &QAction::triggered, this, &SystemTrayManager::quitRequested);
 
+#if defined(Q_OS_MACOS)
+    // macOS 上 Qt 把常驻菜单映射为 NSStatusItem.menu：左键也会弹出菜单（与左键
+    // 行为设置冲突）。这里不常驻菜单，由 showTrayMenu() 在弹出时临时挂载。
+#else
     m_tray->setContextMenu(m_menu);
+#endif
     m_tray->setIcon(trayIcon());
     updateToolTip();
 
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+#if defined(Q_OS_MACOS)
+        // 每次交互补一次 template 标记（Qt 重设图标或首帧按钮尚未就绪的场景）
+        applyMacTemplateIcon();
+        // 临时挂载的菜单开始跟踪时会再次触发激活；忽略这次回声。
+        if (m_tray->contextMenu())
+            return;
+        if (reason == QSystemTrayIcon::Context) {
+            showTrayMenu();
+            return;
+        }
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
-            emit showWindowRequested();
+            dispatchLeftClick();
+#else
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+            dispatchLeftClick();
+        // Windows/Linux：右键菜单由平台按 setContextMenu 原生展示，
+        // 这里不处理 Context，避免重复弹菜单。
+#endif
     });
 
     if (available())
         m_tray->show();
     else
         qWarning() << "[系统托盘] 当前平台不支持系统托盘，关闭窗口将直接退出";
+
+#if defined(Q_OS_MACOS)
+    // NSStatusItem 在 show 之后才存在；事件循环跑起来后补首帧 template 标记
+    QTimer::singleShot(0, this, [this] { applyMacTemplateIcon(); });
+#endif
+}
+
+void SystemTrayManager::applyMacTemplateIcon()
+{
+#if defined(Q_OS_MACOS)
+    MacTrayMenu::applyTemplateImage(m_tray);
+#endif
 }
 
 SystemTrayManager::~SystemTrayManager()
@@ -83,6 +134,35 @@ SystemTrayManager::~SystemTrayManager()
 bool SystemTrayManager::available() const
 {
     return QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+// 按设置分发托盘左键/双击动作：0=打开托盘菜单、1=打开主窗口（默认）、
+// 2=播放/暂停。每次点击时实时读取 Config，设置改动即时生效。
+void SystemTrayManager::dispatchLeftClick()
+{
+    switch (Config::instance()->trayLeftClickAction()) {
+    case 0:
+        showTrayMenu();
+        break;
+    case 2:
+        emit playPauseRequested();
+        break;
+    default:
+        emit showWindowRequested();
+        break;
+    }
+}
+
+void SystemTrayManager::showTrayMenu()
+{
+    if (!m_menu)
+        return;
+#if defined(Q_OS_MACOS)
+    // 优先借状态栏按钮呈现原生下拉；无法定位按钮时退回 QMenu::popup。
+    if (MacTrayMenu::showTrayContextMenu(m_tray, m_menu))
+        return;
+#endif
+    m_menu->popup(QCursor::pos());
 }
 
 void SystemTrayManager::hide()

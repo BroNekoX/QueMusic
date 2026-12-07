@@ -16,13 +16,22 @@ b:
     cmake --build build/{{preset}} -j 8
 
 # 运行程序：just r
+[macos]
 r: b
-    ./build/{{preset}}/bin/QueMusic.exe   # Windows 可执行文件在 bin 目录下[reference:2]，且带 .exe 后缀
+    ./build/{{preset}}/bin/QueMusic.app/Contents/MacOS/QueMusic
+
+[linux]
+r: b
+    ./build/{{preset}}/bin/QueMusic
+
+[windows]
+r: b
+    ./build/{{preset}}/bin/QueMusic.exe
 
 # Mac专用：打包成 .app 方便分发
 mac-bundle: b
-    macdeployqt ./build/{{preset}}/QueMusic.app -dmg
-    @echo "打包完成，DMG文件在 build/ 目录下"
+    macdeployqt ./build/{{preset}}/bin/QueMusic.app -dmg
+    @echo "打包完成，DMG文件在 build/{{preset}}/bin/ 目录下"
 
 # 清理编译文件
 clean:

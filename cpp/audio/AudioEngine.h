@@ -11,28 +11,27 @@
 
 #include <QAudioDevice>
 #include <QAudioFormat>
+#include <QCborMap>
 #include <QMediaDevices>
 #include <QMutex>
 #include <QThread>
 #include <QObject>
 #include <QStringList>
 #include <QUrl>
+#include <QVariant>
 #include <QVariantList>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <atomic>
 #include <cmath>
-#include <condition_variable>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <vector>
 
+class AudioEngineRemote;
 class QAudioSink;
-class QIODevice;
 class QTimer;
-class EngineIoDevice;
 
 class AudioEngine : public QObject
 {
@@ -75,7 +74,7 @@ class AudioEngine : public QObject
 
     Q_PROPERTY(int outputSampleRate READ outputSampleRate WRITE setOutputSampleRate NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(int decodeSampleRate READ decodeSampleRate NOTIFY outputFormatChanged FINAL)
-    Q_PROPERTY(int bufferMs READ bufferMs WRITE setBufferMs NOTIFY outputFormatChanged FINAL)
+    Q_PROPERTY(int periodFrames READ periodFrames WRITE setPeriodFrames NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(QString outputFormatName READ outputFormatName NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(bool dspEnabled READ dspEnabled WRITE setDspEnabled NOTIFY dspChanged FINAL)
     Q_PROPERTY(bool dspActive READ dspActive NOTIFY dspChanged FINAL)
@@ -117,8 +116,10 @@ public:
     QVariantMap sourceHeaders() const { return m_sourceHeaders; }
     void setSourceHeaders(const QVariantMap &headers) { m_sourceHeaders = headers; }
 
-    qint64 position() const { return m_positionMs.load(std::memory_order_relaxed); }
+    qint64 position() const;
     void setPosition(qint64 ms);
+    // seek 已请求但尚未在解码/输出侧落地（期间 position 冻结在目标值）
+    bool seekPending() const;
 
     qint64 duration() const { return m_durationMs; }
     bool playing() const { return m_playbackState == PlayingState; }
@@ -141,7 +142,7 @@ public:
     QStringList audioDevices() const { return m_deviceNames; }
     int deviceIndex() const;
     void setDeviceIndex(int index);
-    bool followSystemDevice() const { return m_deviceId.isEmpty(); }
+    bool followSystemDevice() const { return m_remote ? m_remoteFollowSystemDevice : m_deviceId.isEmpty(); }
     void setFollowSystemDevice(bool on);
 
     QString urlStr() const { return m_urlStr; }
@@ -168,8 +169,8 @@ public:
     int outputSampleRate() const { return m_outSampleRate.load(std::memory_order_relaxed); }
     void setOutputSampleRate(int rate);
     int decodeSampleRate() const { return m_decodeRate.load(std::memory_order_relaxed); }
-    int bufferMs() const;
-    void setBufferMs(int ms);
+    int periodFrames() const;
+    void setPeriodFrames(int frames);
     QString outputFormatName() const;
     bool dspEnabled() const { return m_eq.masterEnabled; }
     void setDspEnabled(bool on);
@@ -213,10 +214,30 @@ public:
 
     qreal effectiveGainDb() const;
 
+    // 跨进程模式：UiClient 下为 true（本地音频管线零开销，全部状态来自 Daemon 事件）
+    bool isRemote() const { return m_remote != nullptr; }
+
+    // 序列化辅助：Daemon 端（Wave 3 RPC 处理器）直接调用广播事件；
+    // 键名与 AudioEngineRemote 的水合逻辑、AudioSetDspProp 的属性名一一对应，勿单方修改。
+    QCborMap buildSnapshot() const;
+    QCborMap buildStatePayload() const;
+    QCborMap buildPositionTickPayload() const;
+    QCborMap buildMetadataPayload() const;
+    QCborMap buildDevicesPayload() const;
+    QCborMap buildDspPayload() const;
+
+    // Daemon 收到 IpcMethod::AudioSetDspProp 时的统一分发入口（仅 !isRemote() 语义有效）
+    void applyRemoteDspProperty(const QString &name, const QVariant &value);
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void stop();
     void playSource(const QUrl &url, const QVariantMap &headers = {}, int fadeInMs = 0);
+    // 渐进式下载提示：下次 setSource 消费一次（一次性，不清零会被下一源复用，调用方每源必须显式设置含清零）
+    void setStreamingHints(qint64 expectedDurationMs, qint64 expectedTotalBytes,
+                           std::function<bool()> feedingProbe);
+    // 切歌占位：静音、进加载态，直到下一次 setSource。源与进度按"还没开始"处理（进度归零、
+    // 时长未知），期间 play()/seek() 不会去动上一首。等播放地址、等在线缓存就绪时用
     void beginLoading();
 
     Q_INVOKABLE void fadeTo(qreal target, int ms);
@@ -265,7 +286,9 @@ signals:
     void limiterChanged();
 
 private:
-    friend class EngineIoDevice;
+    friend class AudioEngineRemote;
+
+    struct LocalCore;
 
     struct EqParams
     {
@@ -287,13 +310,16 @@ private:
         bool masterEnabled = true;
     };
 
+    bool computeDspActive() const;
+    qreal computeEffectiveGainDb() const;
+
     qint64 render(char *data, qint64 maxlen);
     void decodeLoop();
     void applyMeta(const FfmpegDecoder::Meta &meta, int epoch);
     void startThread();
     void stopThread();
     bool setupSink();
-    void teardownSink();
+    void teardownSinkSync();
     void ensureOpen();
     void armReconcile();
     void reconcile();
@@ -301,8 +327,10 @@ private:
     void beginGeneration(qint64 baseMs);
     void applyPendingParams();
     void reconfigureOutput();
+    void updateBuffering();
     int decodeRateFor(int deviceRate) const;
-    void invokeOnOutput(std::function<void()> fn);
+    void postToOutput(std::function<void()> fn);
+    void invokeOnOutputSync(std::function<void()> fn);
     void publishSpectrumHandle(std::shared_ptr<AudioSpectrumSinkHandle> handle);
 
     std::shared_ptr<AudioSpectrumSinkHandle> acquireSpectrumHandle();
@@ -329,112 +357,46 @@ private:
     void startSink(bool flush = false);
     void stopSink();
 
+    // 轻量状态镜像：SingleProcess/Daemon 与 UiClient 共用，不涉及任何线程/OS 音频资源
     QUrl m_source;
     QVariantMap m_sourceHeaders;
-    QVariantMap m_pendingHeaders;
-    QUrl m_nextUrl;
-    QVariantMap m_nextHeaders;
-    std::atomic<bool> m_nextReady{false};
-    std::atomic<bool> m_switchRequested{false};
-    std::atomic<bool> m_autoSwitchPending{false};
-    std::function<void()> m_advanceCallback;
-    std::atomic<bool> m_advancePending{false};
     qint64 m_durationMs = 0;
     PlaybackState m_playbackState = StoppedState;
     MediaStatus m_mediaStatus = NoMedia;
     std::atomic<bool> m_loaded{false};
-    std::atomic<bool> m_wantPlay{false};
-    std::atomic<bool> m_sinkRunning{false};
-    std::atomic<int> m_sourceEpoch{0};
     FfmpegDecoder::Meta m_meta;
 
     qreal m_volume = 1.0;
     qreal m_playbackRate = 1.0;
     QString m_deviceId;
-    QString m_activeDeviceId;
     QStringList m_deviceNames;
-    QList<QAudioDevice> m_outputs;
-    QMediaDevices m_devices;
     QString m_urlStr;
     QString m_noTitle;
     QString m_album;
     std::atomic<bool> m_pitchCompensation{false};
-    std::atomic<int> m_rateMilli{1000};
-    std::atomic<int> m_stretchSpeedMilli{1000};
-    std::atomic<int> m_pitchMilli{1000};
     qreal m_pitchSemitones = 0.0;
     std::atomic<double> m_rgTrackDb{0.0};
     std::atomic<double> m_rgAlbumDb{0.0};
     std::atomic<double> m_rgPeak{0.0};
-    qint64 m_lastEmittedPosition = -1;
 
-    QThread m_outputThread;
-    QObject *m_outputContext = nullptr;
-    QAudioSink *m_sink = nullptr;
-    EngineIoDevice *m_io = nullptr;
-    QAudioFormat m_format;
     std::atomic<int> m_outSampleRate{48000};
     std::atomic<int> m_outChannels{2};
+    std::atomic<int> m_outSampleFormat{int(QAudioFormat::Float)};
     std::atomic<int> m_decodeRate{48000};
     int m_requestedRate = 0;
-    int m_bufferMs = 0;
-
-    AudioRing m_rings[2];
-    std::atomic<int> m_ringGen{0};
-    std::atomic<double> m_ringBaseMs{0.0};
-    int m_localGen = -1;
-    double m_localMs = 0.0;
+    int m_periodFrames = 0;
     std::atomic<qint64> m_positionMs{0};
 
-    std::vector<float> m_scratch;
-    std::vector<float> m_stretchIn;
-    PitchShifter m_stretch;
-
-    AudioDsp m_dsp;
     EqParams m_eq;
-    EqParams m_eqSnapshot;
-    QMutex m_paramMutex;
-    std::atomic<bool> m_paramsPending{false};
-    std::atomic<bool> m_playingFlag{false};
-    std::atomic<bool> m_sinkErrorFlag{false};
-    std::atomic<double> m_volumeAtomic{1.0};
-    std::atomic<int> m_fadeTargetMilli{1000};
-    std::atomic<int> m_fadeFrames{0};
-    std::atomic<int> m_fadeSeq{0};
-    std::atomic<int> m_pendingFadeInFrames{0};
-    int m_fadeLocalSeq = -1;
-    int m_genFadeInFrames = 0;
-    int m_genFrames = 0;
 
-    FfmpegDecoder m_decoder;
-    std::thread m_thread;
-    std::atomic<bool> m_quit{false};
-    std::atomic<bool> m_openRequest{false};
-    std::atomic<bool> m_opening{false};
-    QUrl m_pendingUrl;
-    int m_pendingEpoch = 0;
-    QMutex m_pendingUrlMutex;
-    std::atomic<bool> m_decodeEof{false};
-    std::atomic<bool> m_drained{false};
-    std::atomic<qint64> m_seekRequest{-1};
+    // 仅 UiClient 远端模式使用的轻量派生字段
+    int m_remoteDeviceIndex = -1;
+    bool m_remoteFollowSystemDevice = true;
+    QString m_remoteOutputFormatName;
+    bool m_remoteDspActive = false;
+    qreal m_remoteEffectiveGainDb = 0.0;
 
-    int m_openRetries = 0;
-    int m_reconcileTicks = 0;
-    std::atomic<qint64> m_pendingSeekMs{-1};
-    std::atomic<qint64> m_lastSeekDoneMs{0};
-    std::atomic<bool> m_decodeActive{false};
-
-    std::atomic<bool> m_audioFrozen{false};
-    std::atomic<bool> m_decodeParked{false};
-    std::mutex m_parkMutex;
-    std::condition_variable m_parkCv;
-
-    QTimer *m_pollTimer = nullptr;
-    QTimer *m_saveTimer = nullptr;
-    QTimer *m_deviceTimer = nullptr;
-    QTimer *m_reconcileTimer = nullptr;
-
-    QMutex m_spectrumMutex;
-    std::shared_ptr<AudioSpectrumSinkHandle> m_spectrumHandle;
-    qint64 m_lastSinkErrorMs = 0;
+    // SingleProcess / Daemon 模式分配 m_local；UiClient 模式仅分配 m_remote（零音频/线程/设备开销）
+    std::unique_ptr<LocalCore> m_local;
+    std::unique_ptr<AudioEngineRemote> m_remote;
 };

@@ -15,7 +15,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| Qt | **6.10.3**（Core / Gui / Quick / Qml / Network / Multimedia / Sql / Concurrent / ShaderTools） |
+| Qt | **6.12.1**（Core / Gui / Quick / Qml / Network / Multimedia / Sql / Concurrent / ShaderTools） |
 | 编译器 | MSVC 2022 / GCC 13+ / LLVM-MinGW 17+ |
 | CMake | ≥ 3.24（内置预设），推荐 Ninja |
 | 额外依赖 | 子模块 **QWindowKit**、**TagLib**；FFmpeg 运行库（`cmake/fetch_ffmpeg.ps1` 可自动获取） |

@@ -152,6 +152,8 @@ public:
     Q_INVOKABLE void loadPersisted(); // 启动时恢复登录态
 
 public slots:
+    void reloadFromDisk();
+
     void startNeteaseQrLogin();
     void cancelNeteaseQrLogin();
     void logoutNetease();
@@ -199,6 +201,7 @@ signals:
     void bilibiliLoginChanged();
     void bilibiliQrChanged();
     void qqLoginChanged();
+    void credentialsPersisted();
     // type: 0 普通 / 1 成功 / 2 警告 / 3 错误（对接主窗口气泡提示）
     void message(const QString &text, int type);
 
@@ -228,6 +231,7 @@ private:
 
     void writeNeteaseCookiesToJar(const QString &cookie);
     void clearLoginSettings(const QString &group);
+    void notifyCredentialsPersisted();
     void persistNetease();
     void persistKugou();
     void ensureKugouDevice(); // guid/dfid/mid：签名与取址都依赖，缺一不可
@@ -333,6 +337,8 @@ private:
     QString m_kugouDfid;
 
     QString m_configPath;
+    bool m_reloadingFromRemote = false;
+    bool m_initializing = false;
 };
 
 #endif // ACCOUNTMANAGER_H

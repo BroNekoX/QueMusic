@@ -9,8 +9,8 @@
 ; BuildDir 应是已执行 windeployqt 的目录（包含 QueMusic.exe 与 Qt 运行库）。
 ;
 ; 签名：先签 build\bin 里的 exe/dll，再编译安装包，最后签安装包。
-;   iscc /DBuildDir="...\bin" /DMyAppVersion=0.6.0 packaging\windows\QueMusic.iss
-;   packaging\windows\sign.ps1 -Path ..\..\dist\QueMusic-0.6.0-win64-setup.exe -Thumbprint ...
+;   iscc /DBuildDir="...\bin" /DMyAppVersion=0.9.0 packaging\windows\QueMusic.iss
+;   packaging\windows\sign.ps1 -Path ..\..\dist\QueMusic-0.9.0-win64-setup.exe -Thumbprint ...
 ;
 ; 若在 Inno IDE / 命令行配置了 SignTool，可启用下面两行让卸载器也带签名：
 ; SignTool=signtool
@@ -18,7 +18,8 @@
 
 #define MyAppName "QueMusic"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.0"
+  // 兜底默认值：GitHub Actions 会用 /DMyAppVersion= 注入 CMakeLists 的真实版本
+  #define MyAppVersion "0.9.1"
 #endif
 #define MyAppPublisher "BroNekoX"
 #define MyAppURL "https://quemusic.top"
@@ -54,7 +55,11 @@ WizardStyle=modern
 CloseApplications=yes
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\Chinese.isl"
+; 简体中文翻译随仓库分发（取自 jrsoftware/issrc 官方 main 分支）：
+; choco 的 innosetup 包只装英文 Default.isl、不带任何语言包，CI 上
+; compiler:Languages\Chinese.isl 会直接找不到；本地以前也是靠手工放置的
+; Chinese.isl。相对路径按本 .iss 所在目录解析，本地/CI 行为一致。
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]

@@ -40,7 +40,7 @@
 | 新增"全局可见对象"（新对话框、新 Loader、新动画） | `components/Options.qml` + `main.qml`（在 main.qml 里赋值给 `Options.xxx`） |
 | 新增 C++ 类型给 QML 用 | 目标类的 `.h`（加 `QML_ELEMENT` / `QML_SINGLETON`）→ 若不在 `CMakeLists.txt` 的 `SOURCES` 里则补上 |
 | 新增数据模型单例 | `cpp/AppModels.h`（用 `QUEMUSIC_DECLARE_MODEL_SINGLETON` 宏） |
-| 改应用图标 / 名称 / 组织名 / AppUserModelID | `main.cpp`、`icon.rc`、`resources/icon.ico` |
+| 改应用图标 / 名称 / 组织名 / AppUserModelID | `main.cpp`、`icon.rc.in`（生成 icon.rc）、`resources/icon.ico` |
 
 ### 0.2 播放链路
 

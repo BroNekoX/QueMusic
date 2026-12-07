@@ -1,6 +1,6 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22)
 
-project(QueMusic VERSION 0.8.1 LANGUAGES CXX)
+project(QueMusic VERSION 0.9.1 LANGUAGES CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -24,7 +24,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Network Multimedia Concurrent Sql ShaderTools Widgets)
+# 最低 Qt 6.11（音频输出使用 QAudioSink::start(Callback) 实时回调，6.11+ 公开 API）；
+# 正式发布基线为 Qt 6.12.1（支持 setNativePeriodFrameCount，随包 FFmpeg 9.0.2 / libavcodec 63）
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Qml Quick Network Multimedia Concurrent Sql ShaderTools Widgets)
 
 if(COMMAND qt_policy)
     qt_policy(SET QTP0001 OLD)
@@ -37,14 +39,26 @@ add_subdirectory(cmake)
 add_subdirectory(cpp/lyricpvcore)
 
 set(CMAKE_BUILD_RPATH_USE_ORIGIN TRUE)
+
+# Windows 资源文件由模板生成，版本号单一来源是 project(VERSION)；
+# 无条件生成（macOS/Linux 也产出，便于本地核对），仅 Windows 把它编进目标
+configure_file(icon.rc.in "${CMAKE_CURRENT_BINARY_DIR}/icon.rc" @ONLY)
+
 qt_add_executable(${PROJECT_NAME}
     main.cpp
-    $<$<PLATFORM_ID:Windows>:icon.rc>
+    $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_BINARY_DIR}/icon.rc>
 )
 
+# 应用内关于页版本号单一来源：由 CMake 注入，避免手写版本号漂移
+target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_VERSION="${PROJECT_VERSION}")
+
 target_include_directories(${PROJECT_NAME} PRIVATE
+    # 生成的 icon.rc 在二进制目录，其 ICON 行仍按相对路径引用源目录的 resources/icon.ico，
+    # 把源目录加进搜索路径让 RC 编译器（rc.exe / windres）能找到
+    ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/desktopwidgets
     ${CMAKE_CURRENT_SOURCE_DIR}/widgets
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/playback
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/webdav
@@ -105,13 +119,23 @@ elseif(APPLE)
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.bronekox.quemusic"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/Info.plist.in"
     )
-    # CI 中由 workflow 生成 icon.icns；本地不存在也不影响配置
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app/icon.icns")
+    # icon.icns 已入库（modern 全出血样式，macOS 26+ 系统自动裁 squircle；
+    # 生成方式见 packaging/make-icons.py）。注意：CMake 的 Ninja/Makefile
+    # 生成器不拷贝 RESOURCE 目标属性，要用源文件级 MACOSX_PACKAGE_LOCATION。
+    set(QUEMUSIC_BUNDLE_ICNS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app/icon.icns")
+    if(EXISTS "${QUEMUSIC_BUNDLE_ICNS}")
         set_target_properties(${PROJECT_NAME} PROPERTIES
             MACOSX_BUNDLE_ICON_FILE "icon.icns"
-            RESOURCE "${CMAKE_CURRENT_SOURCE_DIR}/resources/app/icon.icns"
         )
+        set_source_files_properties("${QUEMUSIC_BUNDLE_ICNS}" PROPERTIES
+            MACOSX_PACKAGE_LOCATION Resources
+        )
+        target_sources(${PROJECT_NAME} PRIVATE "${QUEMUSIC_BUNDLE_ICNS}")
+    else()
+        message(WARNING "QueMusic: 缺少 resources/app/icon.icns，bundle 将没有图标；"
+            "在 macOS 上运行 python3 packaging/make-icons.py icns 生成")
     endif()
 endif()
 
@@ -155,6 +179,31 @@ elseif(UNIX AND NOT APPLE)
     endif()
 endif()
 
+# 系统全局快捷键（RegisterHotKey / Carbon / X11 GrabKey）：一个模块，按平台选后端
+set(QUE_MUSIC_HOTKEY_SOURCES
+    cpp/platform/hotkeys/GlobalShortcutManager.h
+    cpp/platform/hotkeys/GlobalShortcutManager.cpp
+    cpp/platform/hotkeys/GlobalShortcutBackend.h
+    cpp/platform/hotkeys/NullHotkeyBackend.h
+)
+if(WIN32)
+    list(APPEND QUE_MUSIC_HOTKEY_SOURCES
+        cpp/platform/hotkeys/WindowsHotkeyBackend.h
+        cpp/platform/hotkeys/WindowsHotkeyBackend.cpp)
+elseif(APPLE)
+    # Carbon 后端是 Objective-C++，只把头文件列进主目标（供 IDE），实现随 quemusic_hotkey_mac 库编译
+    list(APPEND QUE_MUSIC_HOTKEY_SOURCES
+        cpp/platform/hotkeys/MacHotkeyBackend.h)
+elseif(UNIX AND NOT APPLE)
+    # X11 GrabKey 需要 X11 开发头文件；Wayland / 无 X11 时退化为不支持（媒体键仍走 MPRIS）
+    find_package(X11 QUIET)
+    if(X11_FOUND)
+        list(APPEND QUE_MUSIC_HOTKEY_SOURCES
+            cpp/platform/hotkeys/X11HotkeyBackend.h
+            cpp/platform/hotkeys/X11HotkeyBackend.cpp)
+    endif()
+endif()
+
 # qmltc 白名单 / 跳过清单（QUEMUSIC_ENABLE_QMLTC=ON 且布局满足条件时才真正启用）
 set(QUE_MUSIC_QMLTC_ACTIVE FALSE)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/qmltc.cmake)
@@ -189,6 +238,10 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         resources/window-bar/setting.svg resources/window-bar/settingd.svg
         resources/icon.ico
         resources/icon.png
+        resources/app/icon-macos-canvas-modern.png
+        resources/app/icon-macos-canvas-legacy.png
+        resources/tray-icon.png
+        resources/tray-icon@2x.png
         resources/loader-light.gif
         resources/loader-dark.gif
         resources/pic/back1.jpg
@@ -199,7 +252,6 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         resources/app/rainbowMusicIcon.jpg
         resources/fonts/feather.ttf
         resources/fonts/Figtree.otf
-        resources/app/musicpic.png
         resources/app/cd.png
         resources/app/cdpoint.png
         resources/app/icons/qticon.png
@@ -219,6 +271,8 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/module/ColorExtractor.h
         cpp/module/GetWave.cpp
         cpp/module/GetWave.h
+        cpp/module/StreamCacheManager.cpp
+        cpp/module/StreamCacheManager.h
         cpp/FolderModel.cpp
         cpp/FolderModel.h
         cpp/DownloadManager.cpp
@@ -272,13 +326,47 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/LogManager.h
         cpp/MvProxy.cpp
         cpp/MvProxy.h
+        cpp/daemon/ProcessMode.h
+        cpp/daemon/DaemonHost.cpp
+        cpp/daemon/DaemonHost.h
+        cpp/daemon/PlaybackRpcHandler.cpp
+        cpp/daemon/PlaybackRpcHandler.h
+        cpp/daemon/ApiRpcHandler.cpp
+        cpp/daemon/ApiRpcHandler.h
+        cpp/desktopwidgets/DesktopWidgetTheme.cpp
+        cpp/desktopwidgets/DesktopWidgetTheme.h
+        cpp/desktopwidgets/DesktopLyricsWindow.cpp
+        cpp/desktopwidgets/DesktopLyricsWindow.h
+        cpp/desktopwidgets/DesktopMiniPlayerWindow.cpp
+        cpp/desktopwidgets/DesktopMiniPlayerWindow.h
+        cpp/desktopwidgets/DesktopWidgetsController.cpp
+        cpp/desktopwidgets/DesktopWidgetsController.h
+        cpp/ipc/IpcProtocol.cpp
+        cpp/ipc/IpcProtocol.h
+        cpp/ipc/IpcServer.cpp
+        cpp/ipc/IpcServer.h
+        cpp/ipc/IpcClient.cpp
+        cpp/ipc/IpcClient.h
+        cpp/ipc/SpectrumShm.cpp
+        cpp/ipc/SpectrumShm.h
+        cpp/proxy/AudioEngineRemote.cpp
+        cpp/proxy/AudioEngineRemote.h
+        cpp/proxy/PlaybackRemote.cpp
+        cpp/proxy/PlaybackRemote.h
+        cpp/proxy/QueueModelRemote.cpp
+        cpp/proxy/QueueModelRemote.h
+        cpp/proxy/DownloadManagerRemote.cpp
+        cpp/proxy/DownloadManagerRemote.h
         widgets/App.cpp
         widgets/App.h
         ${QUE_MUSIC_MEDIA_SOURCES}
+        ${QUE_MUSIC_HOTKEY_SOURCES}
         widgets/SystemTrayManager.cpp
         widgets/SystemTrayManager.h
         cpp/platform/WindowsAppIdentity.cpp
         cpp/platform/WindowsAppIdentity.h
+        cpp/platform/WindowsForeground.cpp
+        cpp/platform/WindowsForeground.h
         cpp/audio/AudioEngine.cpp
         cpp/audio/AudioEngine.h
         cpp/audio/AudioDsp.cpp
@@ -387,22 +475,60 @@ elseif(APPLE)
     # Now Playing 后端是 Objective-C++（OBJCXX 已在文件顶部启用），单独成库，避免影响主目标的 PCH
     add_library(quemusic_media_mac STATIC
         cpp/platform/media/MacMediaSessionBackend.h
-        cpp/platform/media/MacMediaSessionBackend.mm)
+        cpp/platform/media/MacMediaSessionBackend.mm
+        cpp/platform/mac/MacPlaybackActivity.h
+        cpp/platform/mac/MacPlaybackActivity.mm)
     target_include_directories(quemusic_media_mac PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cpp/platform/media)
     target_compile_options(quemusic_media_mac PRIVATE "-fobjc-arc")
     target_link_libraries(quemusic_media_mac PUBLIC Qt6::Core
         "-framework MediaPlayer" "-framework AppKit")
     target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_media_mac)
+
+    # macOS 应用生命周期（Dock 图标重开 / Cmd+Q 优雅退出）：同样是 Objective-C++，单独成库
+    add_library(quemusic_app_mac STATIC
+        cpp/platform/mac/MacAppLifecycle.h
+        cpp/platform/mac/MacAppLifecycle.mm)
+    target_compile_options(quemusic_app_mac PRIVATE "-fobjc-arc")
+    target_link_libraries(quemusic_app_mac PUBLIC "-framework AppKit")
+    target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_app_mac)
+
+    # macOS 托盘原生菜单（左键行为可配置后菜单只在弹出瞬间临时挂载）：同上单独成库
+    add_library(quemusic_tray_mac STATIC
+        cpp/platform/mac/MacTrayMenu.h
+        cpp/platform/mac/MacTrayMenu.mm)
+    target_compile_options(quemusic_tray_mac PRIVATE "-fobjc-arc")
+    target_link_libraries(quemusic_tray_mac PUBLIC Qt6::Widgets "-framework AppKit")
+    target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_tray_mac)
 elseif(TARGET Qt6::DBus)
     target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_HAS_MPRIS)
     target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::DBus)
 endif()
 
+# 系统全局快捷键：按平台编译后端（facade 已随主目标编译，见 QUE_MUSIC_HOTKEY_SOURCES）
+if(WIN32)
+    # RegisterHotKey / UnregisterHotKey 在 user32，Qt 已链接，无需额外库
+elseif(APPLE)
+    # Carbon 热键后端是 Objective-C++，单独成库，避免影响主目标的 PCH
+    add_library(quemusic_hotkey_mac STATIC
+        cpp/platform/hotkeys/MacHotkeyBackend.h
+        cpp/platform/hotkeys/MacHotkeyBackend.mm)
+    target_include_directories(quemusic_hotkey_mac PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/cpp/platform/hotkeys)
+    target_compile_options(quemusic_hotkey_mac PRIVATE "-fobjc-arc")
+    target_link_libraries(quemusic_hotkey_mac PUBLIC Qt6::Gui "-framework Carbon")
+    target_link_libraries(${PROJECT_NAME} PRIVATE quemusic_hotkey_mac)
+elseif(UNIX AND X11_FOUND)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE QUEMUSIC_HAS_X11)
+    target_link_libraries(${PROJECT_NAME} PRIVATE X11::X11)
+endif()
+
 # Windows：SMTC 互操作（runtimeobject）与应用身份注册（COM / 注册表）
 if(WIN32)
-    # crypt32：WebDAV 密码用 DPAPI 加密存盘；avrt：音频线程走 MMCSS 调度
-    target_link_libraries(${PROJECT_NAME} PRIVATE runtimeobject ole32 shell32 advapi32 crypt32 avrt)
+    # crypt32：WebDAV 密码用 DPAPI 加密存盘
+    target_link_libraries(${PROJECT_NAME} PRIVATE runtimeobject ole32 shell32 advapi32 crypt32)
 
     # QWindowKit 的 DLL 输出在 _deps 下，需拷到 exe 同目录，否则运行时找不到 QWKCore/QWKQuick
     # （静态库已链进 exe，无需拷贝，见上方 QUEMUSIC_QWK_RUNTIME_COPY）
@@ -483,3 +609,4 @@ if(UNIX AND NOT APPLE)
                 RENAME ${QUE_MUSIC_APP_ID}.png)
     endforeach()
 endif()
+

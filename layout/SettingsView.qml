@@ -36,6 +36,10 @@ Item {
         fillMode: Image.PreserveAspectCrop
     }
 
+    // 点击空白处失焦：设置视图浮在 mainLayout 之上（独立 Loader），弹窗也在
+    // Overlay 上，都需要各自的失焦 handler，逻辑收敛在共享组件里
+    QTapClearFocus {}
+
     // 登录成功自动收起面板
     Connections {
         target: AccountManager
@@ -185,7 +189,7 @@ Item {
                         radius: 8
                         color: Theme.primaryColor
                         border.color: Theme.secondaryColor
-                        border.width: 1
+                        border.width: 2
                     }
                 }
 
@@ -206,7 +210,7 @@ Item {
                             radius: 8
                             color: Theme.primaryColor
                             border.color: Theme.secondaryColor
-                            border.width: 1
+                            border.width: 2
                         }
                     }
 
@@ -278,7 +282,7 @@ Item {
                         radius: 8
                         color: Theme.primaryColor
                         border.color: Theme.secondaryColor
-                        border.width: 1
+                        border.width: 2
                     }
                 }
 
@@ -416,7 +420,7 @@ Item {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
             QButton {
@@ -473,13 +477,17 @@ Item {
                 width: parent.width
                 isBigItem: true
 
-                QInput {
+                QTextField {
                     id: serverField
                     y: 40
                     width: parent.width
                     height: 36
-                    inputText: Config.pluginServer
-                    onInputTextChanged: serverDialog.serverText = inputText;
+                    leftPadding: 12
+                    font.pixelSize: Style.textmain
+                    verticalAlignment: Text.AlignVCenter
+                    text: Config.pluginServer
+                    placeholderText: "插件索引 JSON 的 URL"
+                    onTextChanged: serverDialog.serverText = text;
                 }
             }
 
@@ -491,7 +499,7 @@ Item {
                 buttonColor: Theme.secondaryColor
                 borderColor: Theme.sideColor
                 borderWidth: 1
-                onClicked: serverField.inputText = PluginMarket.defaultSourceUrl
+                onClicked: serverField.text = PluginMarket.defaultSourceUrl
             }
         }
     }

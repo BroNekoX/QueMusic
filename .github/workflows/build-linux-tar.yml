@@ -3,7 +3,7 @@ name: Build Linux tar 包（便携版）
 # 和 AppImage 的区别：这个包**不**把 Qt 打进去，而是依赖用户机器上的 Qt。
 # 包内容 = build/bin + build/_deps + Qt 自带的 FFmpeg 运行库（含 libQt6FFmpegStub-*）
 #          + run.sh + 使用注意事项.txt
-# 目标环境：Linux x86_64 + Qt 6.10+，解压后 ./run.sh 即用（FFmpeg 运行库已随包自带，
+# 目标环境：Linux x86_64 + Qt 6.12+，解压后 ./run.sh 即用（FFmpeg 运行库已随包自带，
 #           用户不需要再装任何 ffmpeg）。
 #
 # 目录结构：
@@ -27,7 +27,7 @@ permissions:
   contents: write
 
 env:
-  QT_VERSION: '6.10.3'
+  QT_VERSION: '6.12.1'
   QT_DIR: ${{ github.workspace }}/Qt
 
 jobs:
@@ -54,24 +54,24 @@ jobs:
             extra-cmake-modules ninja-build cmake wget file patchelf binutils zlib1g-dev
           # libpulse-dev/libpulse0 是必须的：Qt 官方 libQt6Multimedia.so 的 DT_NEEDED 里有
           # libpulse.so.0，链接期找不到它就会报一长串 pa_*@PULSE_0 未定义（和 x86 AppImage
-          # / arm64 流程保持一致）。运行期这个库由用户机器提供（装了 Qt 6.10 就有）。
+          # / arm64 流程保持一致）。运行期这个库由用户机器提供（装了 Qt 6.12 就有）。
           # 说明：
-          #   - 不装 libav*-dev：FFmpeg 用 Qt 自带的那套（7.1.3），
-          #     装了反而可能让 CMake 落到系统旧版本上（包会要求 7.1.3+）
+          #   - 不装 libav*-dev：FFmpeg 用 Qt 自带的那套（9.0.2），
+          #     装了反而可能让 CMake 落到系统旧版本上（包会要求 9.0.2+）
           #   - 不装 libfuse2 / 不需要 linuxdeploy：这个包不打 AppImage
           #   - extra-cmake-modules 是 QWindowKit 的 qmsetup 需要的
           #   - patchelf 用来把构建机留下的绝对 RPATH 清成 $ORIGIN
 
-      - name: Install Qt 6.10.3 (aqtinstall)
+      - name: Install Qt 6.12.1 (aqtinstall)
         run: |
           python3 -m pip install --break-system-packages aqtinstall
-          # qtmultimedia 里带 FFmpeg 7.1.3 的 libav*.so.61（本包的关键依赖）
+          # qtmultimedia 里带 FFmpeg 9.0.2 的 libav*.so.63（本包的关键依赖）
           python3 -m aqt install-qt linux desktop "${QT_VERSION}" linux_gcc_64 \
             -O "${QT_DIR}" \
             -m qtmultimedia qtshadertools qt5compat
           echo "${QT_DIR}/${QT_VERSION}/gcc_64/bin" >> "$GITHUB_PATH"
 
-      - name: Sanity check（Qt 6.10 + FFmpeg 7.1.3 是否齐了）
+      - name: Sanity check（Qt 6.12 + FFmpeg 9.0.2 是否齐了）
         run: |
           set -euo pipefail
           QTDIR="${QT_DIR}/${QT_VERSION}/gcc_64"
@@ -80,14 +80,14 @@ jobs:
 
           need "$QTDIR/lib/libQt6Core.so.6"                    "Qt6 Core"
           need "$QTDIR/lib/cmake/Qt6ShaderTools/Qt6ShaderToolsConfig.cmake" "Qt6 ShaderTools（qt6_add_shaders 必需）"
-          # 本包要求「Qt 6.10+ 自带 FFmpeg 7.1.3」，这里直接卡住版本
-          need "$QTDIR/lib/libavcodec.so.61"                   "Qt 自带 FFmpeg：libavcodec.so.61（7.1.3）"
-          need "$QTDIR/lib/libavformat.so.61"                  "libavformat.so.61"
-          need "$QTDIR/lib/libavutil.so.59"                    "libavutil.so.59"
-          # Qt 6.10 的 FFmpeg 运行库（libavcodec 等）依赖 Qt 内部的 stub 库
+          # 本包要求「Qt 6.12+ 自带 FFmpeg 9.0.2」，这里直接卡住版本
+          need "$QTDIR/lib/libavcodec.so.63"                   "Qt 自带 FFmpeg：libavcodec.so.63（9.0.2）"
+          need "$QTDIR/lib/libavformat.so.63"                  "libavformat.so.63"
+          need "$QTDIR/lib/libavutil.so.61"                    "libavutil.so.61"
+          # Qt 6.12 的 FFmpeg 运行库（libavcodec 等）依赖 Qt 内部的 stub 库
           # （libQt6FFmpegStub-*）。只复制 libav*/libsw* 而漏掉 stub，用户机器上会报
           #   libQt6FFmpegStub-va.so.2: cannot open shared object file
-          for needlib in $(readelf -d "$QTDIR/lib/libavcodec.so.61" "$QTDIR/lib/libavformat.so.61" "$QTDIR/lib/libavutil.so.59" 2>/dev/null | grep -o 'libQt6FFmpegStub-[A-Za-z0-9._-]*' | sort -u); do
+          for needlib in $(readelf -d "$QTDIR/lib/libavcodec.so.63" "$QTDIR/lib/libavformat.so.63" "$QTDIR/lib/libavutil.so.61" 2>/dev/null | grep -o 'libQt6FFmpegStub-[A-Za-z0-9._-]*' | sort -u); do
               need "$QTDIR/lib/$needlib" "Qt FFmpeg stub：$needlib"
           done
           [ -e "$QTDIR/lib/libavcodec.so" ] \
@@ -95,16 +95,16 @@ jobs:
             || { echo "❌ 缺少 libavcodec.so，CMake 无法链接"; FAIL=1; }
 
           [ "$FAIL" -eq 0 ] || {
-            echo "::error::Qt 安装不完整。这个 tar 包要求 Qt 6.10+ 且自带 FFmpeg 7.1.3（aqt 的 qtmultimedia 模块）。"
+            echo "::error::Qt 安装不完整。这个 tar 包要求 Qt 6.12+ 且自带 FFmpeg 9.0.2（aqt 的 qtmultimedia 模块）。"
             exit 1
           }
 
       - name: Configure (CMake)
         run: |
           # -DQUEMUSIC_FFMPEG_USE_QT=ON 是本流程的关键：
-          # 让 CMake 用 Qt 自带的那套 FFmpeg（libavcodec.so.61 = 7.1.3），
-          # 而不是构建机上的系统 ffmpeg。这样产物只要求用户「有 Qt 6.10+」，
-          # 与「使用注意事项.txt」里写的 FFmpeg 7.1.3+ 完全对得上。
+          # 让 CMake 用 Qt 自带的那套 FFmpeg（libavcodec.so.63 = 9.0.2），
+          # 而不是构建机上的系统 ffmpeg。这样产物只要求用户「有 Qt 6.12+」，
+          # 与「使用注意事项.txt」里写的 FFmpeg 9.0.2+ 完全对得上。
           # （这个开关默认为 OFF，所以 AppImage / 本地 KDevelop 构建行为不受影响。）
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
@@ -135,10 +135,10 @@ jobs:
 
           # ---- 1.5) Qt 自带的 FFmpeg 运行库：必须随包带 ----
           # 本流程 Configure 用的是 -DQUEMUSIC_FFMPEG_USE_QT=ON，主程序链的是 Qt 自带那份
-          # libavcodec.so.61（FFmpeg 7.1.3，官方 Qt 包随 QtMultimedia 一起装），
+          # libavcodec.so.63（FFmpeg 9.0.2，官方 Qt 包随 QtMultimedia 一起装），
           # 而本包按设计不带 Qt —— 所以这一小撮运行库必须在包内自带，否则用户机器上只要
-          # 不是「官方 Qt + libavcodec.so.61」就会报：
-          #   error while loading shared libraries: libavcodec.so.61: cannot open shared object file
+          # 不是「官方 Qt + libavcodec.so.63」就会报：
+          #   error while loading shared libraries: libavcodec.so.63: cannot open shared object file
           # 放 bin/ 是因为主程序的 RPATH 第一条就是 $ORIGIN（自己所在目录），加载器直接能找到，
           # 不需要 run.sh 额外拼路径。
           QTLIB="${QT_DIR}/${QT_VERSION}/gcc_64/lib"
@@ -149,7 +149,7 @@ jobs:
             FF_N=$((FF_N + 1))
           done
           if [ "$FF_N" -eq 0 ]; then
-            echo "::error::在 $QTLIB 下找不到 Qt 自带的 FFmpeg 运行库（libavcodec.so.61 等），无法产出可用包"
+            echo "::error::在 $QTLIB 下找不到 Qt 自带的 FFmpeg 运行库（libavcodec.so.63 等），无法产出可用包"
             exit 1
           fi
           echo "✅ 已随包带上 Qt 自带 FFmpeg 运行库 $FF_N 个文件: $(ls -1 "$STAGE/bin" | grep -E '^lib(av|sw)' | tr '\n' ' ')"
@@ -328,12 +328,11 @@ jobs:
               ok "所有 ELF 的 RPATH 都是包内相对路径（\$ORIGIN/...）"
             fi
 
-            # 使用注意事项.txt 里承诺的是「FFmpeg 7.1.3+」，也就是 libavcodec.so.61；
-            # 如果这里绑到了 .so.60 之类的旧版本，用户在只有 7.1.3 的机器上就直接起不来。
-            if readelf -d "$ROOT/bin/QueMusic" 2>/dev/null | grep -q 'libavcodec\.so\.61'; then
-              ok "链接的是 libavcodec.so.61（FFmpeg 7.1.3，来自 Qt）"
+            # 使用注意事项.txt 里承诺的是「FFmpeg 9.0.2+」，也就是 libavcodec.so.63；
+            if readelf -d "$ROOT/bin/QueMusic" 2>/dev/null | grep -q 'libavcodec\.so\.63'; then
+              ok "链接的是 libavcodec.so.63（FFmpeg 9.0.2，来自 Qt）"
             else
-              echo "❌ bin/QueMusic 没有链接 libavcodec.so.61："
+              echo "❌ bin/QueMusic 没有链接 libavcodec.so.63："
               readelf -d "$ROOT/bin/QueMusic" 2>/dev/null | grep -i 'libav' || true
               echo "   检查 Configure 是否带了 -DQUEMUSIC_FFMPEG_USE_QT=ON"
               MISSING=1
@@ -354,7 +353,7 @@ jobs:
               [ -n "$m" ] || continue
               case "$m" in
                 libQt6*|libav*|libsw*)
-                  echo "❌ 缺失 $m：这个包要求 Qt 6.10+ 自带 FFmpeg 7.1.3，请检查是不是绑到了别的东西"
+                  echo "❌ 缺失 $m：这个包要求 Qt 6.12+ 自带 FFmpeg 9.0.2，请检查是不是绑到了别的东西"
                   MISSING=1 ;;
                 *)
                   if printf '%s\n' "$PKG_LIBS" | grep -qx -- "$m"; then
@@ -373,7 +372,7 @@ jobs:
           if ls "$ROOT"/bin/libQt6Core.so* >/dev/null 2>&1; then
             echo "⚠️  包内含有 libQt6Core（本包设计是依赖系统 Qt，建议剔除）"
           else
-            ok "包内不含 Qt 本体（依赖用户的 Qt 6.10+）"
+            ok "包内不含 Qt 本体（依赖用户的 Qt 6.12+）"
           fi
 
           [ "$MISSING" -eq 0 ] || { echo "::error::tar 包校验未通过"; exit 1; }

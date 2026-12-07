@@ -18,11 +18,11 @@ public:
     void push(const float *in, int frames);
     int pull(float *out, int frames);
     int guardFrames() const;
+    int guardFramesFor(double speed) const;
 
 private:
     void grind();
     void ensureCapacity();
-    int guardFramesFor(double speed) const;
 
     int m_channels = 2;
     double m_speed = 1.0;

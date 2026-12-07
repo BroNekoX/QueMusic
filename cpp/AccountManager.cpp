@@ -4,6 +4,9 @@
 #include "AccountManager.h"
 
 #include "../api/ApiHttp.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
 #include "platform/KugouApi.h"
 #include "platform/QQMusicApi.h"
 #include "apihelper.h"
@@ -12,6 +15,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QScopedValueRollback>
 #include <QStandardPaths>
 #include <QtConcurrent>
 #include <QDateTime>
@@ -79,10 +83,21 @@ AccountManager::AccountManager(QObject *parent)
         }
     }
 
-    loadPersisted();
+    {
+        const QScopedValueRollback<bool> initGuard(m_initializing, true);
+        loadPersisted();
+    }
 
     // 把「客户端身份 + 已登录 cookie」注入 SDK 全局 cookie，未登录也补身份
     m_api->set_cookie(mergeNeteaseIdentity(m_neteaseCookie));
+
+    if (isUiClient()) {
+        connect(IpcClient::instance(), &IpcClient::eventReceived, this,
+                [this](const QString &event, const QCborMap &) {
+                    if (event == IpcEvent::AccountReload)
+                        reloadFromDisk();
+                });
+    }
 
     // 启动即后台取设备凭证，避免首次登录被风控拦截
     (void)QtConcurrent::run(&m_pool, [this]() { ensureNeteaseAnonymousToken(); });
@@ -786,6 +801,18 @@ void AccountManager::clearLoginSettings(const QString &group)
     s.remove(group, QStringLiteral("nickname"));
     s.remove(group, QStringLiteral("avatar"));
     s.sync();
+    notifyCredentialsPersisted();
+}
+
+void AccountManager::notifyCredentialsPersisted()
+{
+    if (m_reloadingFromRemote || m_initializing)
+        return;
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::AccountReload);
+    } else if (isDaemon()) {
+        emit credentialsPersisted();
+    }
 }
 
 void AccountManager::persistNetease()
@@ -795,6 +822,7 @@ void AccountManager::persistNetease()
     s.setValue(QStringLiteral("Netease"), QStringLiteral("nickname"), m_neteaseNickname);
     s.setValue(QStringLiteral("Netease"), QStringLiteral("avatar"), m_neteaseAvatar);
     s.sync();
+    notifyCredentialsPersisted();
 }
 
 void AccountManager::ensureKugouDevice()
@@ -838,6 +866,7 @@ void AccountManager::persistKugou()
     s.setValue(QStringLiteral("Kugou"), QStringLiteral("guid"), m_kugouGuid);
     s.setValue(QStringLiteral("Kugou"), QStringLiteral("dfid"), m_kugouDfid);
     s.sync();
+    notifyCredentialsPersisted();
 }
 
 void AccountManager::loadNetease()
@@ -850,8 +879,13 @@ void AccountManager::loadNetease()
     m_neteaseNickname = s.value(QStringLiteral("Netease"), QStringLiteral("nickname")).toString();
     m_neteaseAvatar = s.value(QStringLiteral("Netease"), QStringLiteral("avatar")).toString();
 
-    if (m_neteaseCookie.isEmpty())
+    if (m_neteaseCookie.isEmpty()) {
+        m_neteaseLoggedIn = false;
+        m_jar->setCookiesFromUrl({}, QUrl(QStringLiteral("https://music.163.com")));
+        if (m_api)
+            m_api->set_cookie(mergeNeteaseIdentity(QString()));
         return;
+    }
 
     const QString merged = mergeNeteaseIdentity(m_neteaseCookie);
     if (merged != m_neteaseCookie) {
@@ -859,9 +893,12 @@ void AccountManager::loadNetease()
         persistNetease();
     }
 
+    if (m_api)
+        m_api->set_cookie(m_neteaseCookie);
     writeNeteaseCookiesToJar(m_neteaseCookie);
     m_neteaseLoggedIn = true;
-    verifyNeteaseLogin();
+    if (!m_reloadingFromRemote)
+        verifyNeteaseLogin();
 }
 
 void AccountManager::loadKugou()
@@ -873,8 +910,10 @@ void AccountManager::loadKugou()
     m_kugouGuid = s.value(QStringLiteral("Kugou"), QStringLiteral("guid")).toString();
     m_kugouDfid = s.value(QStringLiteral("Kugou"), QStringLiteral("dfid")).toString();
 
-    if (m_kugouCookie.isEmpty())
+    if (m_kugouCookie.isEmpty()) {
+        m_kugouLoggedIn = false;
         return;
+    }
     ensureKugouDevice();
     m_kugouLoggedIn = true;
 }
@@ -1012,7 +1051,8 @@ void AccountManager::validateSpotifyToken(const QString &token, const QString &c
         m_spotifyLoggedIn = true;
         m_spotifyLoginMessage = QStringLiteral("Spotify 登录成功");
         persistSpotify();
-        m_spotifyTokenTimer->start();
+        if (!isUiClient())
+            m_spotifyTokenTimer->start();
         emit spotifyLoginChanged();
         emit message(QStringLiteral("Spotify 账号登录成功"), 1);
     });
@@ -1143,6 +1183,7 @@ void AccountManager::persistSpotify()
     s.setValue("Spotify", "nickname", m_spotifyNickname);
     s.setValue("Spotify", "avatar", m_spotifyAvatar);
     s.sync();
+    notifyCredentialsPersisted();
 }
 
 void AccountManager::persistApple()
@@ -1153,6 +1194,7 @@ void AccountManager::persistApple()
     s.setValue("AppleMusic", "nickname", m_appleNickname);
     s.setValue("AppleMusic", "avatar", m_appleAvatar);
     s.sync();
+    notifyCredentialsPersisted();
 }
 
 void AccountManager::loadSpotify()
@@ -1165,8 +1207,12 @@ void AccountManager::loadSpotify()
     m_spotifyLoggedIn = !m_spotifyCookie.isEmpty() || !m_spotifyToken.isEmpty();
     if (m_spotifyLoggedIn && m_spotifyNickname.isEmpty()) m_spotifyNickname = "Spotify 用户";
     if (!m_spotifyCookie.isEmpty()) {
-        m_spotifyTokenTimer->start();
-        QTimer::singleShot(0, this, &AccountManager::refreshSpotifyToken);
+        if (!isUiClient())
+            m_spotifyTokenTimer->start();
+        if (!m_reloadingFromRemote && !isUiClient())
+            QTimer::singleShot(0, this, &AccountManager::refreshSpotifyToken);
+    } else {
+        m_spotifyTokenTimer->stop();
     }
 }
 
@@ -1347,6 +1393,7 @@ void AccountManager::persistBilibili()
     s.setValue("Bilibili", "nickname", m_bilibiliNickname);
     s.setValue("Bilibili", "avatar", m_bilibiliAvatar);
     s.sync();
+    notifyCredentialsPersisted();
 }
 
 void AccountManager::loadBilibili()
@@ -1517,6 +1564,7 @@ void AccountManager::persistQQ()
     s.setValue("QQMusic", "uin", m_qqUin);
     s.setValue("QQMusic", "euin", m_qqEuIn);
     s.sync();
+    notifyCredentialsPersisted();
 }
 
 void AccountManager::loadQQ()
@@ -1548,6 +1596,18 @@ void AccountManager::loadPersisted()
                              .arg(m_bilibiliLoggedIn ? QStringLiteral("是") : QStringLiteral("否"))
                              .arg(m_qqLoggedIn ? QStringLiteral("是") : QStringLiteral("否"))
                              .arg(m_spotifyLoggedIn ? QStringLiteral("是") : QStringLiteral("否"));
+}
+
+void AccountManager::reloadFromDisk()
+{
+    const QScopedValueRollback<bool> guard(m_reloadingFromRemote, true);
+    loadPersisted();
+    emit neteaseLoginChanged();
+    emit kugouLoginChanged();
+    emit spotifyLoginChanged();
+    emit appleLoginChanged();
+    emit bilibiliLoginChanged();
+    emit qqLoginChanged();
 }
 
 // 浏览器登录 Cookie 回填（内嵌 WebView 登录完成后调用）

@@ -4,6 +4,7 @@
 #include "LogManager.h"
 
 #include "Config.h"
+#include "daemon/ProcessMode.h"
 
 #include <QCoreApplication>
 #include <QDate>
@@ -185,7 +186,10 @@ void LogManager::ensureLogFile()
         m_file.close();
 
     QDir().mkpath(m_logDir);
-    const QString path = m_logDir + QStringLiteral("/QueMusic_") + today + QStringLiteral(".log");
+    const QString prefix = isDaemon()
+        ? QStringLiteral("/QueMusic_daemon_")
+        : QStringLiteral("/QueMusic_");
+    const QString path = m_logDir + prefix + today + QStringLiteral(".log");
     m_file.setFileName(path);
 
     if (m_file.open(QIODevice::WriteOnly | QIODevice::Append)) {

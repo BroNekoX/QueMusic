@@ -4,6 +4,7 @@
 
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Dialogs
 import QueMusic 1.0
 
 QScrollView {
@@ -17,6 +18,12 @@ QScrollView {
     width: parent ? parent.width : 0
     height: parent ? parent.height - 60 : 0
     visible: false
+
+    // 进入「播放器」页时刷新一次在线音乐缓存占用（查询失败显示 --）
+    onVisibleChanged: {
+        if (visible)
+            Config.refreshStreamCacheUsage()
+    }
 
     Column {
         spacing: 16
@@ -83,6 +90,177 @@ QScrollView {
                             Config.cacheSize = value
                             Playback.coverHelper.pruneCache(value)
                         }
+                    }
+                    bottomLine: false
+                }
+            }
+        }
+
+        QHead { text: "在线音乐缓存" }
+
+        Rectangle {
+            width: page.standWidth
+            color: page.cardColor
+            radius: Style.cubeRadius
+            height: streamCacheCol.height
+            Column {
+                id: streamCacheCol
+                width: parent.width
+                padding: 0
+
+                // 副标题说明（上下各留 12px 呼吸感，其余行间保持与其他卡片一致的 0 间距）
+                Item {
+                    width: parent.width
+                    height: 70
+                    Rectangle {
+                        y: 12
+                        x: 16
+                        width: parent.width - 32
+                        height: 46
+                        color: Theme.hoverColor
+                        radius: Style.labelRadius
+                        Text {
+                            x: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 30
+                            text: "\uf0b6"
+                            font.family: Fonts.icon
+                            color: Theme.textColor
+                            font.pixelSize: Style.texticon
+                        }
+                        Text {
+                            x: 44
+                            width: parent.width - 56
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "渐进式下载，边下边播；听过一次后二次播放不再消耗流量。"
+                            color: Theme.textColor
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                SettingItemCard {
+                    label: "启用缓存"
+                    tip: "开启后在线歌曲将边播边缓存到本地"
+                    QSwitch {
+                        letRight: true
+                        switchTrue: Config.streamCacheEnabled
+                        onToggled: {
+                            Config.streamCacheEnabled = !Config.streamCacheEnabled
+                            if (Config.streamCacheEnabled)
+                                Config.refreshStreamCacheUsage()
+                        }
+                    }
+                }
+
+                // 开关关闭时以下三行收起（与「音频输出设备」行的显隐处理一致）
+                SettingsItemVisibleCard {
+                    label: "缓存上限/MB"
+                    tip: "512MB 约可缓存 50 首；最低 128MB"
+                    display: Config.streamCacheEnabled
+                    Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    QTextField {
+                        id: streamCacheLimitInput
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Style.textmain
+                        text: String(Config.streamCacheLimitMb)
+                        validator: IntValidator { bottom: 128; top: 16384 }
+                        function commitLimit(): void {
+                            const v = parseInt(text, 10)
+                            if (!Number.isNaN(v))
+                                Config.streamCacheLimitMb = v
+                            text = String(Config.streamCacheLimitMb)
+                        }
+                        // 失焦/回车确认才写入，避免每敲一个键就同步一次；越界值由 setter 收敛后回显
+                        onEditingFinished: commitLimit()
+                        // editingFinished 在「点到另一个输入框」这类 press 阶段自然失焦时不发
+                        // （实测 Qt 6.12），这里兜住所有失焦路径；重复调用由 Config setter
+                        // 的同值早退吸收
+                        onActiveFocusChanged: if (!activeFocus) commitLimit()
+                        // 兜底：点「返回」/Esc 直接退出时设置视图整棵销毁，焦点从未离开，
+                        // editingFinished/失焦都不会触发（Qt Quick 隐藏/销毁项不清焦点），
+                        // 销毁前把已编辑的值提交，否则下次进入回显旧值
+                        Component.onDestruction: commitLimit()
+                    }
+                    Connections {
+                        target: Config
+                        function onStreamCacheLimitMbChanged(): void {
+                            // IPC 广播同步回的值也要回显；正在输入时不打断编辑
+                            if (!streamCacheLimitInput.activeFocus)
+                                streamCacheLimitInput.text = String(Config.streamCacheLimitMb)
+                        }
+                    }
+                }
+
+                SettingsItemVisibleCard {
+                    label: "缓存路径"
+                    tip: "更改后新缓存从新目录开始，旧目录不动"
+                    display: Config.streamCacheEnabled
+                    Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    QButton {
+                        shadowEnabled: false
+                        radius: Style.labelRadius
+                        borderWidth: 2
+                        text: "更改"
+                        fontSize: Style.text
+                        onClicked: streamCacheFolderDialog.open()
+                    }
+                    Text {
+                        x: 130
+                        y: 13
+                        height: 20
+                        width: parent.width - 322
+                        text: Config.streamCacheDir
+                        elide: Text.ElideMiddle
+                        verticalAlignment: Text.AlignVCenter
+                        color: Theme.textColor
+                        font.pixelSize: Style.textTip
+                    }
+                    FolderDialog {
+                        id: streamCacheFolderDialog
+                        title: "选择在线音乐缓存目录"
+                        currentFolder: Config.streamCacheDir
+                        onAccepted: {
+                            let p = streamCacheFolderDialog.selectedFolder.toString();
+                            if (p.indexOf("file:///") === 0)
+                                p = p.substring(8);
+                            Config.streamCacheDir = p;
+                            Options.warned("已更改在线音乐缓存目录", 1);
+                        }
+                    }
+                }
+
+                SettingsItemVisibleCard {
+                    label: "缓存占用"
+                    tip: "统计已缓存歌曲占用的磁盘空间"
+                    display: Config.streamCacheEnabled
+                    Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    QButton {
+                        shadowEnabled: false
+                        fontSize: Style.textTip
+                        radius: Style.labelRadius
+                        text: "清除缓存"
+                        buttonColor: "#fa4642"
+                        textColor: "#ffffff"
+                        onClicked: Options.dialog.openSimpleDialog("清除缓存", "将删除全部已缓存的在线音乐文件，是否继续？",
+                            function() {
+                                Config.clearStreamCache()
+                                Options.warned("已清除在线音乐缓存", 1)
+                            })
+                    }
+                    Text {
+                        x: 130
+                        y: 13
+                        height: 20
+                        width: parent.width - 322
+                        text: Config.streamCacheUsageBytes < 0
+                              ? "当前占用 -- MB"
+                              : "当前占用 " + Math.round(Config.streamCacheUsageBytes / 1048576) + " MB"
+                        verticalAlignment: Text.AlignVCenter
+                        color: Theme.fontColor
+                        font.pixelSize: Style.textmain + 1
                     }
                     bottomLine: false
                 }

@@ -6,6 +6,7 @@
 
 #include <QObject>
 #include <QAbstractListModel>
+#include <QCborMap>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QFile>
@@ -15,6 +16,8 @@
 #include <QVariant>
 #include <QElapsedTimer>
 #include <QtQmlIntegration/qqmlintegration.h>
+
+class DownloadManagerRemote;
 
 struct DownloadTask {
     enum Status { Queued, Downloading, Completed, Error };
@@ -83,12 +86,18 @@ public:
     QString downloadPath() const { return m_downloadPath; }
     void setDownloadPath(const QString &path);
 
+    // 多进程 IPC 快照构建（Daemon 侧）与远端状态镜像（UI 客户端侧）
+    QCborMap buildSnapshot() const;
+    void applyRemoteSnapshot(const QCborMap &payload);
+    void applyRemoteChange(const QCborMap &payload);
+
 signals:
     void currentTaskIdChanged();
     void hasActiveTasksChanged();
     void completedCountChanged();
     void taskCountChanged();
     void downloadPathChanged();
+    void remoteChangeReady(const QCborMap &payload);
 
 private slots:
     void onReadyRead();
@@ -103,10 +112,15 @@ private:
     void abortCurrentDownload();
     int findTaskById(int id) const;
     int nextTaskId();
+    void emitRemoteTaskChange(const QString &op, const DownloadTask &task);
+    void emitRemoteTaskRemoved(int taskId);
+    void emitRemoteDownloadPath();
 
-    QNetworkAccessManager *m_manager;
+    QNetworkAccessManager *m_manager = nullptr;
     QNetworkReply *m_reply = nullptr;
     QFile *m_file = nullptr;
+    DownloadManagerRemote *m_remote = nullptr;
+    bool m_applyingRemote = false;
 
     QList<DownloadTask> m_tasks;
     int m_currentTaskId = -1;

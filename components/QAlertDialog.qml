@@ -67,28 +67,25 @@ Popup {
             width: parent.width
         }
 
-        Rectangle {
+        // isInput 命名输入框：统一走 QTextField（样式与设置页/其他弹窗一致，
+        // 带占位文字与选中色），不再自绘 Rectangle+TextInput
+        QTextField {
+            id: input
             visible: dialog.isInput
             width: parent.width
-            implicitHeight: 36
-            radius: 12
-            color: Theme.primaryColor
-            border.width: 2
-            border.color: input.focus ? Theme.themeColor : Theme.secondaryColor
-            TextInput {
-                id: input
-                anchors.fill: parent
-                anchors.margins: 4
-                color: Theme.textColor
-                font.pixelSize: Style.textmain
-                verticalAlignment: Text.AlignVCenter
-                horizontalAlignment: Text.AlignHCenter
-                onAccepted: {
-                    dialog.confirm()
-                    dialog.close()
-                }
+            height: 36
+            font.pixelSize: Style.textmain
+            horizontalAlignment: Text.AlignHCenter
+            onAccepted: {
+                dialog.confirm()
+                dialog.close()
             }
         }
+
+        // 弹窗浮在 Overlay 上，页面根部的失焦 handler 收不到弹窗内的点击；
+        // 点弹窗空白/按钮都不抢焦点，命名输入框（新建收藏夹/播放列表等）焦点
+        // 永不释放，这里挂一个补齐
+        QTapClearFocus {}
 
         Row {
             anchors.right: parent.right

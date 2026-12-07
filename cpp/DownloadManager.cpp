@@ -2,6 +2,10 @@
 // Copyright (c) 2026 QueMusic Contributors
 //
 #include "DownloadManager.h"
+#include "daemon/ProcessMode.h"
+#include "proxy/DownloadManagerRemote.h"
+
+#include <QCborArray>
 #include <QStandardPaths>
 #include <QDir>
 #include <QFileInfo>
@@ -12,8 +16,47 @@
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 
 namespace {
+
+QCborMap taskToCbor(const DownloadTask &task)
+{
+    QCborMap map;
+    map.insert(QStringLiteral("id"), task.id);
+    map.insert(QStringLiteral("url"), task.url);
+    map.insert(QStringLiteral("fileName"), task.fileName);
+    map.insert(QStringLiteral("filePath"), task.filePath);
+    map.insert(QStringLiteral("progress"), static_cast<double>(task.progress));
+    map.insert(QStringLiteral("status"), static_cast<int>(task.status));
+    map.insert(QStringLiteral("errorString"), task.errorString);
+    map.insert(QStringLiteral("title"), task.title);
+    map.insert(QStringLiteral("artist"), task.artist);
+    map.insert(QStringLiteral("cover"), task.cover);
+    map.insert(QStringLiteral("duration"), task.duration);
+    map.insert(QStringLiteral("hash"), task.hash);
+    return map;
+}
+
+DownloadTask taskFromCbor(const QCborMap &map)
+{
+    DownloadTask task;
+    task.id = static_cast<int>(map.value(QStringLiteral("id")).toInteger(0));
+    task.url = map.value(QStringLiteral("url")).toString();
+    task.fileName = map.value(QStringLiteral("fileName")).toString();
+    task.filePath = map.value(QStringLiteral("filePath")).toString();
+    task.progress = map.value(QStringLiteral("progress")).toDouble(0.0);
+    const int rawStatus = static_cast<int>(map.value(QStringLiteral("status")).toInteger(0));
+    if (rawStatus >= DownloadTask::Queued && rawStatus <= DownloadTask::Error)
+        task.status = static_cast<DownloadTask::Status>(rawStatus);
+    task.errorString = map.value(QStringLiteral("errorString")).toString();
+    task.title = map.value(QStringLiteral("title")).toString();
+    task.artist = map.value(QStringLiteral("artist")).toString();
+    task.cover = map.value(QStringLiteral("cover")).toString();
+    task.duration = static_cast<int>(map.value(QStringLiteral("duration")).toInteger(0));
+    task.hash = map.value(QStringLiteral("hash")).toString();
+    return task;
+}
 
 // 远端标题可能带路径分隔符、Windows 非法字符或超长内容，落盘前统一清洗
 QString sanitizeFileName(const QString &raw)
@@ -44,8 +87,10 @@ QString sanitizeFileName(const QString &raw)
 
 DownloadManager::DownloadManager(QObject *parent)
     : QAbstractListModel(parent)
-    , m_manager(new QNetworkAccessManager(this))
+    , m_manager(isUiClient() ? nullptr : new QNetworkAccessManager(this))
 {
+    if (isUiClient())
+        m_remote = new DownloadManagerRemote(this);
 }
 
 DownloadManager::~DownloadManager()
@@ -59,6 +104,12 @@ void DownloadManager::setDownloadPath(const QString &path)
         return;
     m_downloadPath = path;
     emit downloadPathChanged();
+    if (isUiClient()) {
+        if (m_remote && !m_applyingRemote)
+            m_remote->setDownloadPath(path);
+        return;
+    }
+    emitRemoteDownloadPath();
 }
 
 // 实际保存音频/元数据的目录：自定义目录或系统音乐目录下统一挂 QueMusic 子目录
@@ -123,6 +174,9 @@ QHash<int, QByteArray> DownloadManager::roleNames() const
 void DownloadManager::addDownload(const QString &url, const QString &fileName,
                                   const QVariantMap &meta)
 {
+    if (isUiClient())
+        return;
+
     for (const auto &t : m_tasks) {
         if (t.url == url && t.fileName == fileName &&
             (t.status == DownloadTask::Queued || t.status == DownloadTask::Downloading)) {
@@ -149,6 +203,7 @@ void DownloadManager::addDownload(const QString &url, const QString &fileName,
     endInsertRows();
 
     emit taskCountChanged();
+    emitRemoteTaskChange(QStringLiteral("added"), task);
 
     if (!hasActiveTasks())
         startNextTask();
@@ -156,6 +211,12 @@ void DownloadManager::addDownload(const QString &url, const QString &fileName,
 
 void DownloadManager::retryTask(int taskId)
 {
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->retryTask(taskId);
+        return;
+    }
+
     int idx = findTaskById(taskId);
     if (idx < 0) return;
 
@@ -170,6 +231,7 @@ void DownloadManager::retryTask(int taskId)
 
     QModelIndex mi = index(idx);
     emit dataChanged(mi, mi, { ProgressRole, StatusRole, ErrorStringRole, FilePathRole });
+    emitRemoteTaskChange(QStringLiteral("updated"), task);
 
     if (!hasActiveTasks())
         startNextTask();
@@ -177,10 +239,17 @@ void DownloadManager::retryTask(int taskId)
 
 void DownloadManager::removeTask(int taskId)
 {
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->removeTask(taskId);
+        return;
+    }
+
     int idx = findTaskById(taskId);
     if (idx < 0) return;
 
-    if (taskId == m_currentTaskId)
+    const bool wasCurrent = (taskId == m_currentTaskId);
+    if (wasCurrent)
         abortCurrentDownload();
 
     beginRemoveRows(QModelIndex(), idx, idx);
@@ -190,11 +259,14 @@ void DownloadManager::removeTask(int taskId)
     emit taskCountChanged();
     emit completedCountChanged();
 
-    if (taskId == m_currentTaskId) {
+    if (wasCurrent) {
         m_currentTaskId = -1;
         emit currentTaskIdChanged();
         emit hasActiveTasksChanged();
+        emitRemoteTaskRemoved(taskId);
         startNextTask();
+    } else {
+        emitRemoteTaskRemoved(taskId);
     }
 }
 
@@ -246,6 +318,7 @@ void DownloadManager::startNextTask()
         m_currentTaskId = -1;
         emit currentTaskIdChanged();
         emit hasActiveTasksChanged();
+        emitRemoteTaskChange(QStringLiteral("updated"), task);
         startNextTask();
     };
 
@@ -259,6 +332,7 @@ void DownloadManager::startNextTask()
     emit dataChanged(mi, mi, { StatusRole, FilePathRole });
     emit currentTaskIdChanged();
     emit hasActiveTasksChanged();
+    emitRemoteTaskChange(QStringLiteral("updated"), task);
 
     m_file = new QFile(savePath, this);
     if (!m_file->open(QIODevice::WriteOnly)) {
@@ -387,6 +461,7 @@ void DownloadManager::failCurrentTask(const QString &message)
     const QModelIndex mi = index(idx);
     emit dataChanged(mi, mi, { StatusRole, ErrorStringRole });
     emit completedCountChanged();
+    emitRemoteTaskChange(QStringLiteral("updated"), task);
 
     if (m_file) {
         m_file->close();
@@ -450,6 +525,9 @@ void DownloadManager::onFinished()
     emit currentTaskIdChanged();
     emit hasActiveTasksChanged();
 
+    if (idx >= 0 && idx < m_tasks.size())
+        emitRemoteTaskChange(QStringLiteral("updated"), m_tasks.at(idx));
+
     startNextTask();
 }
 
@@ -474,6 +552,7 @@ void DownloadManager::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal
 
     QModelIndex mi = index(idx);
     emit dataChanged(mi, mi, { ProgressRole });
+    emitRemoteTaskChange(QStringLiteral("updated"), task);
 }
 
 void DownloadManager::onErrorOccurred(QNetworkReply::NetworkError code)
@@ -484,4 +563,155 @@ void DownloadManager::onErrorOccurred(QNetworkReply::NetworkError code)
 
     // m_currentTaskId 会在 onFinished 中被清除
     failCurrentTask(reply->errorString());
+}
+
+QCborMap DownloadManager::buildSnapshot() const
+{
+    QCborArray tasks;
+    for (const DownloadTask &task : m_tasks)
+        tasks.append(taskToCbor(task));
+
+    QCborMap map;
+    map.insert(QStringLiteral("tasks"), tasks);
+    map.insert(QStringLiteral("currentTaskId"), m_currentTaskId);
+    map.insert(QStringLiteral("hasActiveTasks"), hasActiveTasks());
+    map.insert(QStringLiteral("completedCount"), completedCount());
+    map.insert(QStringLiteral("taskCount"), m_tasks.size());
+    map.insert(QStringLiteral("downloadPath"), m_downloadPath);
+    return map;
+}
+
+void DownloadManager::applyRemoteSnapshot(const QCborMap &payload)
+{
+    const int prevCurrentTaskId = m_currentTaskId;
+    const bool prevHasActive = hasActiveTasks();
+    const int prevCompleted = completedCount();
+    const int prevTaskCount = m_tasks.size();
+
+    QList<DownloadTask> nextTasks;
+    const QCborArray arr = payload.value(QStringLiteral("tasks")).toArray();
+    nextTasks.reserve(arr.size());
+    for (const QCborValue &v : arr)
+        nextTasks.append(taskFromCbor(v.toMap()));
+
+    beginResetModel();
+    m_tasks = std::move(nextTasks);
+    m_currentTaskId = static_cast<int>(payload.value(QStringLiteral("currentTaskId")).toInteger(-1));
+    endResetModel();
+
+    if (payload.contains(QStringLiteral("downloadPath"))) {
+        const QScopedValueRollback<bool> guard(m_applyingRemote, true);
+        const QString nextPath = payload.value(QStringLiteral("downloadPath")).toString();
+        if (m_downloadPath != nextPath) {
+            m_downloadPath = nextPath;
+            emit downloadPathChanged();
+        }
+    }
+
+    if (m_currentTaskId != prevCurrentTaskId)
+        emit currentTaskIdChanged();
+    if (hasActiveTasks() != prevHasActive)
+        emit hasActiveTasksChanged();
+    if (completedCount() != prevCompleted)
+        emit completedCountChanged();
+    if (m_tasks.size() != prevTaskCount)
+        emit taskCountChanged();
+}
+
+void DownloadManager::applyRemoteChange(const QCborMap &payload)
+{
+    const QString op = payload.value(QStringLiteral("op")).toString();
+    if (op.isEmpty() || op == QLatin1String("snapshot") || payload.contains(QStringLiteral("tasks"))) {
+        applyRemoteSnapshot(payload);
+        return;
+    }
+
+    if (op == QLatin1String("downloadPath")) {
+        const QScopedValueRollback<bool> guard(m_applyingRemote, true);
+        const QString nextPath = payload.value(QStringLiteral("downloadPath")).toString();
+        if (m_downloadPath != nextPath) {
+            m_downloadPath = nextPath;
+            emit downloadPathChanged();
+        }
+        return;
+    }
+
+    const int prevCurrentTaskId = m_currentTaskId;
+    const bool prevHasActive = hasActiveTasks();
+    const int prevCompleted = completedCount();
+    const int prevTaskCount = m_tasks.size();
+
+    if (op == QLatin1String("added") || op == QLatin1String("updated")) {
+        const DownloadTask incoming = taskFromCbor(payload.value(QStringLiteral("task")).toMap());
+        const int idx = findTaskById(incoming.id);
+        if (idx >= 0) {
+            m_tasks[idx] = incoming;
+            const QModelIndex mi = index(idx);
+            emit dataChanged(mi, mi, { UrlRole, FileNameRole, FilePathRole, ProgressRole,
+                                       StatusRole, ErrorStringRole, TitleRole, ArtistRole });
+        } else {
+            const int row = m_tasks.size();
+            beginInsertRows(QModelIndex(), row, row);
+            m_tasks.append(incoming);
+            endInsertRows();
+        }
+    } else if (op == QLatin1String("removed")) {
+        const int taskId = static_cast<int>(payload.value(QStringLiteral("taskId")).toInteger(-1));
+        const int idx = findTaskById(taskId);
+        if (idx >= 0) {
+            beginRemoveRows(QModelIndex(), idx, idx);
+            m_tasks.removeAt(idx);
+            endRemoveRows();
+        }
+    }
+
+    if (payload.contains(QStringLiteral("currentTaskId")))
+        m_currentTaskId = static_cast<int>(payload.value(QStringLiteral("currentTaskId")).toInteger(-1));
+
+    if (m_currentTaskId != prevCurrentTaskId)
+        emit currentTaskIdChanged();
+    if (hasActiveTasks() != prevHasActive)
+        emit hasActiveTasksChanged();
+    if (completedCount() != prevCompleted)
+        emit completedCountChanged();
+    if (m_tasks.size() != prevTaskCount)
+        emit taskCountChanged();
+}
+
+void DownloadManager::emitRemoteTaskChange(const QString &op, const DownloadTask &task)
+{
+    if (!isDaemon())
+        return;
+    QCborMap payload;
+    payload.insert(QStringLiteral("op"), op);
+    payload.insert(QStringLiteral("task"), taskToCbor(task));
+    payload.insert(QStringLiteral("currentTaskId"), m_currentTaskId);
+    payload.insert(QStringLiteral("hasActiveTasks"), hasActiveTasks());
+    payload.insert(QStringLiteral("completedCount"), completedCount());
+    payload.insert(QStringLiteral("taskCount"), m_tasks.size());
+    emit remoteChangeReady(payload);
+}
+
+void DownloadManager::emitRemoteTaskRemoved(int taskId)
+{
+    if (!isDaemon())
+        return;
+    QCborMap payload;
+    payload.insert(QStringLiteral("op"), QStringLiteral("removed"));
+    payload.insert(QStringLiteral("taskId"), taskId);
+    payload.insert(QStringLiteral("currentTaskId"), m_currentTaskId);
+    payload.insert(QStringLiteral("hasActiveTasks"), hasActiveTasks());
+    payload.insert(QStringLiteral("completedCount"), completedCount());
+    payload.insert(QStringLiteral("taskCount"), m_tasks.size());
+    emit remoteChangeReady(payload);
+}
+
+void DownloadManager::emitRemoteDownloadPath()
+{
+    if (!isDaemon())
+        return;
+    QCborMap payload;
+    payload.insert(QStringLiteral("op"), QStringLiteral("downloadPath"));
+    payload.insert(QStringLiteral("downloadPath"), m_downloadPath);
+    emit remoteChangeReady(payload);
 }

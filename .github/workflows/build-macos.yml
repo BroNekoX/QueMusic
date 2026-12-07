@@ -33,6 +33,11 @@ jobs:
       # 刻意不用 macos-latest：它会随新系统发布漂移（现已指向 macOS 26），
       # 导致同一份代码在不同时间构建出不同的系统基线。
       # 两个 runner 都按「原生架构」构建，DMG 名用 uname -m 区分（arm64 / x86_64）。
+      # 注意：macOS arm64 runner 长期容量紧张，偶发 job 在排队阶段被取消，注解为
+      #   “The job was not acquired by Runner of type hosted even after multiple attempts”
+      # （伴随 notice “Due to capacity constraints, jobs targeting macOS arm64 runners
+      #   may experience longer queue times”）。这不是工作流/镜像问题，直接
+      # Re-run failed jobs 即可，无需改任何东西。
       matrix:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
@@ -55,10 +60,10 @@ jobs:
       # + qtmultimedia（播放/录制）+ qtshadertools（QtQuick.Effects）。
       # 与 build-linux*.yml / build-windows.yml / ci.yml 保持同一份清单；
       # 以前用 -m all 会连 WebEngine/3D/Charts 一起拉（多 1GB+、多几分钟，还多几个可能缺失的归档）。
-      - name: Install Qt 6.10.3 (aqtinstall)
+      - name: Install Qt 6.12.1 (aqtinstall)
         run: |
           python3 -m pip install --break-system-packages aqtinstall
-          python3 -m aqt install-qt mac desktop 6.10.3 clang_64 \
+          python3 -m aqt install-qt mac desktop 6.12.1 clang_64 \
             -m qtmultimedia qtshadertools qt5compat -O "$HOME/Qt"
 
       - name: Locate Qt installation
@@ -134,8 +139,8 @@ jobs:
           echo "Qt 安装完整性检查通过"
 
       # 音频后端的解码层直接链接 libavcodec/libavformat/libavutil/libswresample。
-      # 官方 Qt 的 macOS 包自带这 4 个 dylib（FFmpeg 7.1.3），CMake 会直接用它 + 仓库里的
-      # ffmpeg/include 头文件（同版本 61.x），所以通常什么都不用装。
+      # 官方 Qt 的 macOS 包自带这 4 个 dylib（FFmpeg 9.0.2），CMake 会直接用它 + 仓库里的
+      # ffmpeg/include 头文件（同版本 63.x），所以通常什么都不用装。
       # 只有换成自制/精简 Qt 时才需要兜底装 brew 版 ffmpeg（并让 pkg-config 找得到）。
       - name: Ensure FFmpeg libraries
         run: |
@@ -154,43 +159,20 @@ jobs:
             printf '  %s: %s\n' "$m" "$(pkg-config --modversion "$m")"
           done
 
-      # macOS 不会替 .icns 加留白：系统把图标直接铺满 Dock / Finder 给它的方格。
-      # Apple 的图标网格 = 1024 画布 + 居中 824 主体（四周 100px 透明留白）+ 185.4 圆角。
-      # 直接把「铺满整张画布」的设计稿丢给 sips，Dock 里就会比系统图标大约 24%（1024/824），
-      # 而且没有透明圆角。所以先把源图合成为标准网格，再由它切出整套 iconset。
-      - name: Generate .icns app icon
+      # 图标产物（resources/app/icon.icns、托盘 template、两张画布）已入库，
+      # CI 本地重新生成一遍做「产物没和设计稿脱节」的兜底校验，check 作为门禁。
+      # 样式与双轨策略见 packaging/make-icons.py 文件头：
+      #   - icns 用 modern 全出血（macOS 26+ 系统自动裁 squircle + 玻璃质感）
+      #   - legacy 留白圆角画布供 ≤15 运行时兜底与 DMG 卷标图标使用
+      - name: Regenerate & check icons
         run: |
           set -euo pipefail
           python3 -m pip install --break-system-packages --quiet pillow
-          # 有设计原图（512/1024）就用原图，放大倍数小、更清晰；没有就退回仓库里的 icon.png
-          ICON_SRC=resources/icon.png
-          if [ -f resources/originicon.png ]; then ICON_SRC=resources/originicon.png; fi
-          echo "icon source: $ICON_SRC"
-          sips -g pixelWidth -g pixelHeight "$ICON_SRC" | tail -n +2
-          python3 packaging/make-icons.py macos \
-            --source "$ICON_SRC" \
-            --out icon-macos-1024.png
-          mkdir -p icon.iconset
-          sips -z 16 16     icon-macos-1024.png --out icon.iconset/icon_16x16.png
-          sips -z 32 32     icon-macos-1024.png --out icon.iconset/icon_16x16@2x.png
-          sips -z 32 32     icon-macos-1024.png --out icon.iconset/icon_32x32.png
-          sips -z 64 64     icon-macos-1024.png --out icon.iconset/icon_32x32@2x.png
-          sips -z 128 128   icon-macos-1024.png --out icon.iconset/icon_128x128.png
-          sips -z 256 256   icon-macos-1024.png --out icon.iconset/icon_128x128@2x.png
-          sips -z 256 256   icon-macos-1024.png --out icon.iconset/icon_256x256.png
-          sips -z 512 512   icon-macos-1024.png --out icon.iconset/icon_256x256@2x.png
-          sips -z 512 512   icon-macos-1024.png --out icon.iconset/icon_512x512.png
-          sips -z 1024 1024 icon-macos-1024.png --out icon.iconset/icon_512x512@2x.png
-          # 留白必须真的写进 PNG：四角不透明说明 sips 把 alpha 压掉了，Dock 里会变成方块
-          python3 - <<'PY'
-          from PIL import Image
-          im = Image.open("icon.iconset/icon_512x512@2x.png").convert("RGBA")
-          assert im.size == (1024, 1024), im.size
-          assert im.getpixel((0, 0))[3] == 0, "图标四角不透明：macOS 留白丢了"
-          assert im.getpixel((512, 512))[3] == 255, "图标中心透明：合成出错"
-          print("iconset ok:", im.size, "corner alpha =", im.getpixel((0, 0))[3])
-          PY
-          iconutil -c icns icon.iconset -o resources/app/icon.icns
+          python3 packaging/make-icons.py macos --style modern
+          python3 packaging/make-icons.py macos --style legacy
+          python3 packaging/make-icons.py icns
+          python3 packaging/make-icons.py tray
+          python3 packaging/make-icons.py check
 
       - name: Configure (CMake)
         run: |
@@ -549,16 +531,14 @@ jobs:
 
       - name: Create DMG
         run: |
-          APP_NAME="QueMusic"
+          # 规范 DMG 布局（Applications 软链、卷标图标、图标尺寸/定位）由
+          # packaging/make-dmg.sh 完成，本地与 CI 共用；脚本内部仍是
+          # UDZO + zlib-level=9（公证对 UDZO 最稳妥）。
+          packaging/make-dmg.sh "${APP_PATH}"
           # 按构建机实际架构命名（arm64 / x86_64），避免文件名与实际不符导致用户下错包
           ARCH_NAME="$(uname -m)"
-          DMG_NAME="${APP_NAME}-macOS-${ARCH_NAME}.dmg"
+          DMG_NAME="QueMusic-macOS-${ARCH_NAME}.dmg"
           echo "DMG_NAME=$DMG_NAME" >> "$GITHUB_ENV"
-          # zlib-level=9：DMG 是最后一道压缩，默认级别偏快；拉满对发布包更划算
-          #（想再小一点可以换 -format ULFO / LZFSE，但公证对 UDZO 最稳妥）
-          hdiutil create -volname "${APP_NAME}" \
-            -srcfolder "${APP_PATH}" \
-            -ov -format UDZO -imagekey zlib-level=9 "${DMG_NAME}"
 
           echo "--- 体积 ---"
           du -sh "${APP_PATH}"

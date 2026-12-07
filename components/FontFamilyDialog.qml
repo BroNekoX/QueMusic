@@ -35,16 +35,21 @@ QOptionDialog {
         width: parent.width
         spacing: 10
         Component.onCompleted: {
-            fontSearch.inputText = "";
+            fontSearch.clear();
             familyList.currentIndex = Math.max(0, fontSearch.filteredFamilies.indexOf(root.selectedFamily));
             familyList.positionViewAtIndex(familyList.currentIndex, ListView.Center);
         }
 
-        QInput {
+        QTextField {
             id: fontSearch
             width: parent.width
+            height: 36
+            leftPadding: 12
+            font.pixelSize: Style.textmain
+            verticalAlignment: Text.AlignVCenter
+            placeholderText: "搜索字体"
             readonly property list<string> filteredFamilies: {
-                const needle = fontSearch.inputText.trim().toLowerCase();
+                const needle = fontSearch.text.trim().toLowerCase();
                 return needle === "" ? root.families
                                      : root.families.filter(name => name.toLowerCase().includes(needle));
             }

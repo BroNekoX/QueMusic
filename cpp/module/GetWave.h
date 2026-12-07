@@ -7,8 +7,10 @@
 #include "audio/AudioEngine.h"
 #include "audio/AudioRing.h"
 #include "audio/AudioSpectrumSink.h"
+#include "ipc/SpectrumShm.h"
 
 #include <QAtomicInteger>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QVector>
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <complex>
+#include <cstdint>
 #include <memory>
 #include <vector>
 #include <QtQmlIntegration/qqmlintegration.h>
@@ -71,6 +74,12 @@ signals:
     void renderWindowChanged();
 
 private:
+    bool isRemoteMode() const;
+    void subscribeRemote();
+    void unsubscribeRemote();
+    void updateRemoteSpectrum();
+    void decayRemoteSpectrum();
+
     void fft(QVector<Complex> &data);
     void rebuildWavePath(int bands, qreal width, qreal height);
 
@@ -80,6 +89,13 @@ private:
     QPointer<AudioEngine> m_engine;
     // 与引擎共享的订阅句柄（析构顺序见 ~GetWave）
     std::shared_ptr<AudioSpectrumSinkHandle> m_handle;
+
+    // 跨进程频谱共享内存（仅 UiClient / 远端 AudioEngine 模式使用）
+    SpectrumShm         m_shm;
+    bool                m_remoteSubscribed = false;
+    uint64_t            m_lastShmWritePos = 0;
+    QElapsedTimer       m_lastShmActivityTimer;
+    QElapsedTimer       m_shmRetryTimer;
 
     // 频谱结果只在 GUI 线程读写（音频线程经 m_ring 单向投递），因此无需加锁
     QList<qreal>        m_spectrumData;

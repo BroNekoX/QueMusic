@@ -404,7 +404,7 @@ Popup {
         }
 
         SButton {
-            iconCharacter: "\uf092"
+            iconCharacter: "\uf10c"
             x: parent.width - 130
             y: 12
             width: 36

@@ -4,19 +4,19 @@
 
 .DESCRIPTION
     前置条件：
-      * 已用 Qt 6.10.3 完成 Release 构建（build\...\bin\QueMusic.exe 存在）
+      * 已用 Qt 6.12.1 完成 Release 构建（build\...\bin\QueMusic.exe 存在）
       * Windows SDK（makeappx.exe / signtool.exe）
       * 本地安装测试需要自签名证书，Subject 必须与 -Publisher 一致
 
     示例（一行）：
-      .\build-msix.ps1 -QtBin C:\Qt\6.10.3\llvm-mingw_64\bin -Publisher "CN=BroNekoX" -Version 0.6.0.0
+      .\build-msix.ps1 -QtBin C:\Qt\6.12.1\llvm-mingw_64\bin -Publisher "CN=BroNekoX" -Version 0.9.1.0
 
     上传 Microsoft Store 用 .msixupload；本地测试用 .msix。
 #>
 [CmdletBinding()]
 param(
-    [string]$BuildDir = (Join-Path $PSScriptRoot '..\..\build\Desktop_Qt_6_10_3_llvm_mingw_64_bit_Release'),
-    [string]$QtBin = 'C:\Qt\6.10.3\llvm-mingw_64\bin',
+    [string]$BuildDir = (Join-Path $PSScriptRoot '..\..\build\Desktop_Qt_6_12_1_llvm_mingw_64_bit_Release'),
+    [string]$QtBin = 'C:\Qt\6.12.1\llvm-mingw_64\bin',
     [string]$OutputDir = (Join-Path $PSScriptRoot '..\..\dist\msix'),
     [string]$IdentityName = 'BroNekoX.QueMusic',
     [string]$Publisher = 'CN=BroNekoX',

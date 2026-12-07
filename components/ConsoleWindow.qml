@@ -570,7 +570,7 @@ Window {
             { label: "采样率", value: infoPage.value(Playback.player.sourceSampleRate, " Hz") },
             { label: "声道", value: infoPage.value(Playback.player.sourceChannels, "") },
             { label: "输出采样率", value: infoPage.value(Playback.player.outputSampleRate, " Hz") },
-            { label: "缓冲", value: infoPage.value(Playback.player.bufferMs, " ms") },
+            { label: "输出周期", value: Playback.player.periodFrames > 0 ? Playback.player.periodFrames + " 帧" : "自动" },
             { label: "音量", value: Math.round(Playback.volume * 100) + "%" },
             { label: "倍速", value: Playback.player.playbackRate.toFixed(2) + "×" },
             { label: "版本", value: "v" + Application.version + " (" + Options.versionCode + ")" },

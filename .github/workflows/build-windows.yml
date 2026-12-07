@@ -1,7 +1,31 @@
-name: Build Windows (MinGW)
+# Windows (llvm-mingw) 打包：
+#   * 工具链与本地主线 preset（win-llvm-mingw-release）完全同链路：
+#     Qt llvm-mingw_64 套件 + tools_llvm_mingw1706（Clang + lld），
+#     LTO 照常启用；此前 GCC MinGW 路径因 binutils 的 GCC LTO 插件不可靠
+#     在链接期失败（qml_register_types 未定义），换 llvm-mingw 顺带绕开；
+#   * 触发方式：手动（workflow_dispatch）/ 推送 v* tag / 被 release.yml 以 workflow_call 复用；
+#   * 版本号唯一来源是根目录 CMakeLists.txt 的 project(QueMusic VERSION x.y.z ...) 行，
+#     打包前由「提取版本号」步骤写入 APP_VERSION，再以 /DMyAppVersion 注入 Inno Setup，
+#     因此安装包文件名（QueMusic-<版本>-win64-setup.exe）始终跟随真实版本，不会漂移；
+#   * 产物：artifact 名固定为 QueMusic-windows（release.yml 按此名收集），
+#     内含 build/bin/QueMusic.exe 与 dist/*.exe 安装包。
+name: Build Windows (llvm-mingw)
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  # 给「一键发布」流程（release.yml）复用；签名相关的 Secret 由调用方 inherit 传入
+  workflow_call:
+    secrets:
+      WINDOWS_PFX_BASE64:
+        required: false
+      WINDOWS_PFX_PASSWORD:
+        required: false
+
+permissions:
+  contents: write   # 打 tag 时挂 Release 需要（与 build-linux*.yml / build-macos.yml 一致）
 
 jobs:
   build-windows:
@@ -16,23 +40,124 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Qt 6.10.3 (aqtinstall)
+      - name: Install Qt 6.12.1 (aqtinstall)
         shell: pwsh
         run: |
-          pip install aqtinstall
-          aqt install-qt windows desktop 6.10.3 win64_mingw -O "D:/Qt" -m qtmultimedia qtshadertools qt5compat
-          aqt install-tool windows desktop tools_mingw1310 -O "D:/Qt"
+          # 与本地主线 preset（win-llvm-mingw-release）同一套工具链：Qt 的
+          # llvm-mingw_64 套件 + tools_llvm_mingw1706（Clang + lld）。
+          # 注意两个坑（v0.9.0 首次 CI 在 GCC MinGW 路径上踩出来的）：
+          #
+          # 1) aqtinstall 3.3.0（PyPI 最新）装不了 Qt ≥ 6.11 的 Windows desktop 包：
+          #    download.qt.io 重构了仓库结构（qt6_6121/<arch>/qt.<pkg>/ 三层嵌套、
+          #    归档改名带平台串），aqt 拉 Updates.xml 直接失败（issue #1007，修复 PR
+          #    #1000 "Support Qt 6.11+ for Windows x64" 已合并但一直没发版，win64_llvm_mingw
+          #    同样受影响）。所以这里装已合并的修复提交（钉死 SHA，不用会漂移的分支名），
+          #    aqtinstall 出 > 3.3.0 的 release 后改回 `pip install aqtinstall`。
+          #
+          # 2) PowerShell 对原生命令的非 0 退出【不会】中止脚本，步骤退出码只看
+          #    最后一条命令。上面任何一条 aqt 失败都会被静默吞掉，步骤照样绿，
+          #    直到 cmake 才爆出不知所云的 find_package(Qt6) 错误。
+          #    所以每条命令都必须显式检查 $LASTEXITCODE。
+          pip install git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          if ($LASTEXITCODE -ne 0) { throw "pip install aqtinstall 失败" }
+
+          aqt install-qt windows desktop 6.12.1 win64_llvm_mingw -O "D:/Qt" -m qtmultimedia qtshadertools qt5compat
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-qt 失败（Qt ≥6.11 需 aqtinstall 的 6.11+ 仓库结构支持，见 issue #1007）" }
+
+          aqt install-tool windows desktop tools_llvm_mingw1706 -O "D:/Qt"
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-tool tools_llvm_mingw1706 失败" }
+          if (-not (Test-Path "D:/Qt/Tools/llvm-mingw1706_64/bin/clang++.exe")) {
+            throw "未在预期位置找到 D:/Qt/Tools/llvm-mingw1706_64/bin/clang++.exe，检查 aqt 工具链目录布局"
+          }
+
           aqt install-tool windows desktop tools_ninja -O "D:/Qt"
-          echo "D:/Qt/6.10.3/mingw_64/bin" | Out-File -Append $env:GITHUB_PATH
-          echo "D:/Qt/Tools/mingw1310_64/bin" | Out-File -Append $env:GITHUB_PATH
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-tool tools_ninja 失败" }
+
+          echo "D:/Qt/6.12.1/llvm-mingw_64/bin" | Out-File -Append $env:GITHUB_PATH
+          echo "D:/Qt/Tools/llvm-mingw1706_64/bin" | Out-File -Append $env:GITHUB_PATH
           echo "D:/Qt/Tools/Ninja" | Out-File -Append $env:GITHUB_PATH
+
+      # Qt 装完先验货再编译：找不到 Qt6Config.cmake 时把 D:/Qt 的目录树打出来再失败，
+      # 而不是让 cmake 抛一句 "Could not find a package configuration file" 就完事。
+      # （与 build-macos.yml 的 Locate Qt installation 同一策略。）
+      - name: Locate Qt installation
+        shell: pwsh
+        run: |
+          $cfg = Get-ChildItem -Path "D:/Qt" -Recurse -Filter "Qt6Config.cmake" -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if (-not $cfg) {
+            Write-Host "!! FATAL: D:/Qt 下找不到 Qt6Config.cmake，实际目录结构："
+            Get-ChildItem "D:/Qt" -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+            Get-ChildItem "D:/Qt" -Recurse -Depth 3 -Directory -ErrorAction SilentlyContinue |
+              Select-Object -First 60 -ExpandProperty FullName
+            exit 1
+          }
+          # Qt6Config.cmake 固定在 <prefix>/lib/cmake/Qt6/ 下，直接剥掉已知后缀取
+          # prefix——比逐级 Split-Path 稳（上一版少数一级，把 lib 误当成了 prefix）。
+          $prefix = $cfg.FullName -replace '[/\\]lib[/\\]cmake[/\\]Qt6[/\\]Qt6Config\.cmake$', ''
+          if ($prefix -eq $cfg.FullName) {
+            throw "无法从 $($cfg.FullName) 推导 Qt prefix（路径结构与预期不符）"
+          }
+          Write-Host "Found Qt at: $prefix"
+          foreach ($need in @(
+              "$prefix/lib/cmake/Qt6Multimedia/Qt6MultimediaConfig.cmake",
+              "$prefix/lib/cmake/Qt6ShaderTools/Qt6ShaderToolsConfig.cmake",
+              "$prefix/bin/Qt6Core.dll",
+              "$prefix/bin/qmake.exe")) {
+            if (-not (Test-Path $need)) { throw "Qt 安装不完整，缺少 $need（检查 aqt 的 -m 模块清单）" }
+          }
+          echo "QT_PREFIX=$prefix" | Out-File -Append $env:GITHUB_ENV
+
+      # llvm-mingw 工具链不附带 zlib（GCC MinGW 的 sysroot 自带 libz.a，本地则是靠
+      # Qt Tools 里另装的 GCC 套件被 cmake/external/zlib.cmake 的兜底 glob 找到）。
+      # CI 干净环境两者都没有，这里用同一套 clang 现编一份静态 zlib 装到固定前缀，
+      # Configure 以 -DZLIB_ROOT 指给它——zlib.cmake 的分级查找第一步就命中。
+      - name: Build zlib
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git zlib-src
+          if ($LASTEXITCODE -ne 0) { throw "clone zlib 失败" }
+          cmake -S zlib-src -B zlib-build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE/zlib-install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build zlib-build
+          if ($LASTEXITCODE -ne 0) { throw "zlib 构建失败" }
+          cmake --install zlib-build
+          if ($LASTEXITCODE -ne 0) { throw "zlib 安装失败" }
+          echo "ZLIB_ROOT=$env:GITHUB_WORKSPACE/zlib-install" | Out-File -Append $env:GITHUB_ENV
+          Get-ChildItem "$env:GITHUB_WORKSPACE/zlib-install" -Recurse -File |
+            Select-Object -ExpandProperty FullName
+
+      - name: Sync FFmpeg import libs (if needed)
+        shell: pwsh
+        run: |
+          # 若仓库 ffmpeg/lib 尚未同步到 avcodec-63（如跨平台先升级 Qt 6.12.1），
+          # 直接用刚装好的 Qt 6.12.1 DLL 与 llvm-mingw 工具链现场重建导入库
+          # （fetch_ffmpeg.ps1 首选 llvm-dlltool/gendef，正是为 llvm-mingw 写的）。
+          $raw = [IO.File]::ReadAllText((Resolve-Path 'ffmpeg\lib\libavcodec.dll.a'), [Text.Encoding]::Latin1)
+          if ($raw -notmatch 'avcodec-63\.dll') {
+            Write-Host "重建 Windows FFmpeg 9.0.2 导入库..."
+            .\cmake\fetch_ffmpeg.ps1 -QtBin "D:/Qt/6.12.1/llvm-mingw_64/bin" -Toolchain "D:/Qt/Tools/llvm-mingw1706_64/bin"
+            if ($LASTEXITCODE -ne 0) { throw "fetch_ffmpeg.ps1 重建导入库失败" }
+          }
 
       - name: Configure (CMake)
         shell: pwsh
         run: |
+          # 与 win-llvm-mingw-release preset 同链路：clang/clang++ 靠 PATH 解析到
+          # llvm-mingw1706_64/bin（上一步已把 GITHUB_PATH 置顶）；QT_PREFIX 由
+          # Locate Qt installation 步骤定位得到，不写死目录名（aqt 布局变化时把人引到歧途上）。
           cmake -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_PREFIX_PATH="D:/Qt/6.10.3/mingw_64"
+            -DCMAKE_C_COMPILER=clang `
+            -DCMAKE_CXX_COMPILER=clang++ `
+            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX" `
+            -DZLIB_ROOT="$env:GITHUB_WORKSPACE/zlib-install" `
+            -DZLIB_USE_STATIC_LIBS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
         shell: pwsh
@@ -56,12 +181,29 @@ jobs:
         shell: pwsh
         run: choco install innosetup --no-progress -y
 
+      # 版本号只认 CMakeLists.txt 的 project(VERSION)，与可执行文件里编译出的版本
+      # 同一来源；提取失败直接 throw，绝不带着空版本去打包。
+      - name: 提取版本号
+        shell: pwsh
+        run: |
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -match 'project\s*\(\s*QueMusic\s+VERSION\s+(\d+\.\d+\.\d+)') {
+            $version = $Matches[1]
+            echo "APP_VERSION=$version" | Out-File -Append $env:GITHUB_ENV
+            Write-Host "提取到版本号: $version"
+          } else {
+            throw "无法从 CMakeLists.txt 提取版本号（未匹配到 project(QueMusic VERSION x.y.z ...)）"
+          }
+
       - name: Build installer
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) {
+            throw "APP_VERSION 为空：版本号提取失败，拒绝打包（否则会产出旧版本号的安装包）"
+          }
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           $buildBin = Join-Path (Get-Location).Path 'build\bin'
-          & $iscc "/DBuildDir=$buildBin" 'packaging\windows\QueMusic.iss'
+          & $iscc "/DBuildDir=$buildBin" "/DMyAppVersion=$env:APP_VERSION" 'packaging\windows\QueMusic.iss'
           if ($LASTEXITCODE -ne 0) { throw "ISCC 失败（$LASTEXITCODE）" }
           Get-ChildItem dist\*.exe | Select-Object Name, Length
 
@@ -83,10 +225,13 @@ jobs:
         shell: pwsh
         run: |
           $files = @(Get-ChildItem build\bin\QueMusic.exe) + @(Get-ChildItem dist\*.exe -ErrorAction SilentlyContinue)
-          foreach ($f in $files) {
+          # foreach 是语句，不能直接接管道（"} | Tee-Object" 会报
+          # "An empty pipe element is not allowed"），先用变量接住输出再写 Summary
+          $lines = foreach ($f in $files) {
             $sig = Get-AuthenticodeSignature $f.FullName
             "{0}: {1}" -f $f.Name, $sig.Status
-          } | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+          $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -95,3 +240,18 @@ jobs:
           path: |
             build/bin/QueMusic.exe
             dist/*.exe
+
+      # 与 build-macos.yml / build-linux*.yml 同款：推 tag 时自动挂 Release。
+      # action-gh-release 幂等——推 tag 会同时触发五个打包流程并发写同一个
+      # Release，「不存在就建、已存在就追加」都不会失败。
+      # 只挂 dist 下的安装包：裸 QueMusic.exe 没有随包 Qt 运行库，离了
+      # 安装包无法独立运行，不能上 Release（artifact 里保留它仅供调试）。
+      - name: Attach to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe
+          generate_release_notes: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

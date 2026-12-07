@@ -111,12 +111,15 @@ QOptionDialog {
                     verticalAlignment: Text.AlignVCenter
                     opacity: 0.65
                 }
-                QInput {
+                QTextField {
                     width: parent.width - 68
                     height: 36
-                    inputText: root.values[metaRow.key] !== undefined
-                               ? String(root.values[metaRow.key]) : ""
-                    onInputTextChanged: root.values[metaRow.key] = inputText
+                    leftPadding: 12
+                    font.pixelSize: Style.textmain
+                    verticalAlignment: Text.AlignVCenter
+                    text: root.values[metaRow.key] !== undefined
+                          ? String(root.values[metaRow.key]) : ""
+                    onTextChanged: root.values[metaRow.key] = text
                 }
             }
         }
@@ -137,7 +140,7 @@ QOptionDialog {
             background: Rectangle {
                 radius: Style.labelRadius
                 color: Theme.fullColor
-                border.width: 1
+                border.width: 2
                 border.color: Theme.sideColor
             }
         }

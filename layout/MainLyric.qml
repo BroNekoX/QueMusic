@@ -94,7 +94,7 @@ Item {
     // 静态渐变模式下被上层 Rectangle 遮住，停掉着色器与定时器
     MeshGradientItem {
         anchors.fill: parent
-        coverUrl: Playback.player.urlStr || "qrc:/QueMusic/resources/app/musicpic.png"
+        coverUrl: Playback.player.urlStr || "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"
         color1: mainLyrics.mainColor
         color2: mainLyrics.secondColor
         color3: mainLyrics.thirdColor
@@ -148,7 +148,7 @@ Item {
             anchors.fill: musicpic
             fillMode: Image.PreserveAspectCrop
             visible: false
-            source: mainLyrics.coverUrl || "qrc:/QueMusic/resources/app/musicpic.png"
+            source: mainLyrics.coverUrl || "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"
             sourceSize: Qt.size(512, 512)
         }
         Rectangle {
@@ -222,7 +222,7 @@ Item {
             y: (mainLyrics.height - height) * 0.5
             x: musicpic.x
             rotation: mainLyrics.playing
-            source: mainLyrics.coverUrl || "qrc:/QueMusic/resources/app/musicpic.png"
+            source: mainLyrics.coverUrl || "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"
         }
     }
 
@@ -682,7 +682,7 @@ Item {
                     x: 0
                     y: 36
                     width: parent.width
-                    picModel: ["qrc:/QueMusic/resources/app/musicpic.png","qrc:/QueMusic/resources/app/cd.png"]
+                    picModel: ["qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg","qrc:/QueMusic/resources/app/cd.png"]
                     model: ["封面卡片","经典黑胶"]
                     choice: mainLyrics.basicCd ? 1 : 0
                     onTransformed: (choiced) => {

@@ -24,7 +24,7 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.4"
       }
     },
     {
@@ -74,7 +74,7 @@
     {
       "name": "win-llvm-mingw-release",
       "displayName": "Win LLVM-MinGW Release",
-      "description": "Qt 6.10 的 llvm-mingw_64 套件，使用 LLVM-MinGW 的 clang++",
+      "description": "Qt 6.12 的 llvm-mingw_64 套件，使用 LLVM-MinGW 的 clang++",
       "inherits": "base",
       "condition": {
         "type": "equals",
@@ -87,7 +87,7 @@
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.3/llvm-mingw_64",
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.12.1/llvm-mingw_64",
         "CMAKE_BUILD_TYPE": "Release"
       }
     }

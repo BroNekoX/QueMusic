@@ -71,6 +71,11 @@ Popup {
             wrapMode: Text.WordWrap
         }
 
+        // 弹窗浮在 Overlay 上，页面根部（SettingsView/mainLayout）的失焦 handler
+        // 收不到弹窗内的点击；点弹窗空白/标题/按钮都不抢焦点，输入框（服务器地
+        // 址、WebDAV 表单、字体搜索等）焦点永不释放，这里挂一个补齐
+        QTapClearFocus {}
+
         Flickable {
             id: dialogContent
             width: contentCol.width + 10

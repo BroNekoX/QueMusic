@@ -17,6 +17,13 @@ Window {
     color: Theme.primaryColor
     title: "QueMusic"
 
+    // 是否为有真实窗口句柄的原生平台。QWK 的 context 只在 setup() 里创建，
+    // 且它的所有公开方法都不做空指针防护——非原生平台（offscreen/minimal）跳过
+    // setup 后再调 windowAgent 任何方法都是空指针段错误（Linux CI 冒烟即因此挂掉）。
+    // 因此本文件里所有 windowAgent 调用都必须以 nativeWindowPlatform 为前提。
+    readonly property bool nativeWindowPlatform:
+        Qt.platform.pluginName !== "offscreen" && Qt.platform.pluginName !== "minimal"
+
     Component.onCompleted: {
         Options.dialog = globalDialog;
         Options.desktop = desktopPlayer;
@@ -31,10 +38,16 @@ Window {
         Options.mainSearchInput = mainSearchInput;
         Options.musicpic = picWidget;
         Options.mainTip = mainTip;
-        windowAgent.setup(window);
-        windowAgent.setTitleBar(titleBar);
+        // offscreen/minimal 等非原生平台没有真实窗口句柄，QWK 会拿到合成 winId
+        // （offscreen 从 1 起）并在 CocoaWindowContext 里崩溃；仅原生平台挂载。
+        // 跳过 setup 之后 context 为 null，后面所有 windowAgent 调用都必须带
+        // nativeWindowPlatform 判断（见根属性处的注释）。
+        if(nativeWindowPlatform) {
+            windowAgent.setup(window);
+            windowAgent.setTitleBar(titleBar);
+        }
         // dark-mode / extra-margins / title-bar-height 是 Windows 专有属性
-        if(!Options.isMacOS) {
+        if(nativeWindowPlatform && !Options.isMacOS) {
             // dwm-blur acrylic-material mica mica-alt
             windowAgent.setWindowAttribute("dark-mode", false);
             if(Config.noWindowKit) {
@@ -90,9 +103,17 @@ Window {
 
     // 标题栏是窗口拖拽区：插件挂进去的对象要标记可命中，否则点击会被拖拽吞掉
     function syncTitleBarHitTest(): void {
+        if(!nativeWindowPlatform)
+            return;
         const kids = barRightWidgets.children;
         for (let i = 0; i < kids.length; ++i)
             windowAgent.setHitTestVisible(kids[i], true);
+    }
+
+    // 标题栏插件/子项统一从这里标记可命中：非原生平台 QWK 未挂载，直接跳过
+    function markTitleHitTest(item): void {
+        if(nativeWindowPlatform)
+            windowAgent.setHitTestVisible(item, true);
     }
 
     function doSearch(text: string): void {
@@ -110,7 +131,6 @@ Window {
 
     onClosing: (close) => {
         close.accepted = false;
-        Playback.coverHelper.clearCache();
         App.requestClose();
     }
 
@@ -126,6 +146,16 @@ Window {
             }
             mainLayout.forceActiveFocus();
         }
+    }
+    // macOS 惯例 ⌘W 关窗（StandardKey.Close 在 Win/Linux 解析为 Ctrl+W）：
+    // 走 onClosing → App.requestClose()，与标题栏关闭按钮同路径、遵守
+    // closeToManage。刻意用默认 WindowShortcut 上下文（勿改 ApplicationShortcut）：
+    // 只在主窗口为活动窗口时生效，MV 窗口/悬浮歌词聚焦时不会误关主窗口。
+    Shortcut {
+        sequence: StandardKey.Close
+        context: Qt.WindowShortcut
+        enabled: !Options.recordingShortCut
+        onActivated: window.close()
     }
     // 键位与开关都走设置页（ShortCut / globalShortcut*）
     Instantiator {
@@ -178,7 +208,7 @@ Window {
             y: 10
             width: 140
             height: 40
-            Component.onCompleted: windowAgent.setHitTestVisible(appTitleBlock, true)
+            Component.onCompleted: window.markTitleHitTest(appTitleBlock)
         }
 
         Row {
@@ -201,7 +231,7 @@ Window {
                         Options.exitIndex -= 1
                     }
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(returnButton, true);
+                Component.onCompleted: window.markTitleHitTest(returnButton)
             }
 
             QTextField {
@@ -227,7 +257,7 @@ Window {
                     window.doSearch(text);
                     searchCard.close();
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(mainSearchInput, true);
+                Component.onCompleted: window.markTitleHitTest(mainSearchInput)
                 background: Rectangle {
                     radius: 18
                     color: Theme.primaryColor
@@ -268,7 +298,7 @@ Window {
                 id: fullScreenButton
                 largeicon: true
                 property int prevVisibility: Window.Maximized
-                buttonColor: window.visibility === Window.FullScreen ? Theme.containColor : "transparent"
+                buttonColor: window.visibility === Window.FullScreen ? Qt.alpha(Theme.containColor, 0.35) : "transparent"
                 source: Options.darkis || titleBar.toBarLyric ? "qrc:/QueMusic/resources/window-bar/airplayd.svg" : "qrc:/QueMusic/resources/window-bar/airplay.svg"
                 onClicked: {
                     if (window.visibility === Window.FullScreen) {
@@ -281,7 +311,7 @@ Window {
                         window.showFullScreen();
                     }
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(fullScreenButton, true);
+                Component.onCompleted: window.markTitleHitTest(fullScreenButton)
             }
 
             QWKButton {
@@ -292,7 +322,7 @@ Window {
                 onClicked: {
                     settingsView.active = true;
                 }
-                Component.onCompleted: windowAgent.setHitTestVisible(settingButton, true);
+                Component.onCompleted: window.markTitleHitTest(settingButton)
             }
 
             QWKButton {
@@ -300,6 +330,8 @@ Window {
                 source: Options.darkis || titleBar.toBarLyric ? "qrc:/QueMusic/resources/window-bar/minimized.svg" : "qrc:/QueMusic/resources/window-bar/minimize.svg"
                 onClicked: window.showMinimized();
                 Component.onCompleted: {
+                    if(!window.nativeWindowPlatform)
+                        return; // 非原生平台 QWK 未挂载，不能注册系统按钮
                     if(Options.isMacOS) {
                         visible = false;
                     } else {
@@ -321,6 +353,8 @@ Window {
                     }
                 }
                 Component.onCompleted: {
+                    if(!window.nativeWindowPlatform)
+                        return; // 非原生平台 QWK 未挂载，不能注册系统按钮
                     if(Options.isMacOS) {
                         visible = false;
                     } else {
@@ -337,6 +371,8 @@ Window {
                 hoverColor: "#ee4848"
                 onClicked: App.requestClose()
                 Component.onCompleted: {
+                    if(!window.nativeWindowPlatform)
+                        return; // 非原生平台 QWK 未挂载，不能注册系统按钮
                     if(Options.isMacOS) {
                         visible = false;
                     } else {
@@ -353,10 +389,16 @@ Window {
         z: 5
         property int maxLyricType: 0
 
+        // 主内容区点击空白处失焦：主页/文件/收藏等页面的搜索框（QTextField）
+        // 点列表项、按钮时焦点不转移，残留焦点让键盘输入继续打进搜索框；
+        // 设置视图（独立 Loader）与各弹窗（Overlay）覆盖不到，各自另挂
+        QTapClearFocus {}
+
         Connections {
             target: Options
             function onChangeTheme(): void {
-                windowAgent.setWindowAttribute("dwm-blur", false);
+                if(window.nativeWindowPlatform)
+                    windowAgent.setWindowAttribute("dwm-blur", false); // 非原生平台 QWK 未挂载，跳过
                 if(Style.backmode === 0) {
                     backGround.visible = false;
                     sidebar.color = Style.sidebarColor ? Theme.secondaryColor : Theme.primaryColor;
@@ -399,10 +441,12 @@ Window {
                     sidebar.color = Theme.primaryBlurColor;
                     window.color = "transparent";
                     mainContent.color = Theme.primaryBlurColor;
-                    if(Options.isMacOS) {
-                        windowAgent.setWindowAttribute("blur-effect", "none");
-                    } else {
-                        windowAgent.setWindowAttribute("dwm-blur", true);
+                    if(window.nativeWindowPlatform) {
+                        if(Options.isMacOS) {
+                            windowAgent.setWindowAttribute("blur-effect", "none");
+                        } else {
+                            windowAgent.setWindowAttribute("dwm-blur", true);
+                        }
                     }
                     backGround.source = "";
                 }
@@ -417,7 +461,7 @@ Window {
             height: parent.height
             visible: false
             asynchronous: true
-            //sourceSize: Qt.size(width, height)
+            sourceSize: Qt.size(1920, 1080)
             fillMode: Image.PreserveAspectCrop
         }
 
@@ -696,7 +740,8 @@ Window {
         id: getWave
         engine: Playback.player
         renderWindow: window
-        enabled: Style.waveDisplay && musicControlMax.visible
+        // 仅内置歌词界面消费频谱数据，使用 jizura 等第三方歌词插件时停掉 FFT 与 SHM 订阅
+        enabled: Style.waveDisplay && musicControlMax.visible && Plugins.lyricsId.startsWith("builtin.")
         bands: 128
     }
 
@@ -757,7 +802,7 @@ Window {
     }
     QOptionDialog {
         id: picWatch
-        property string source: "qrc:/QueMusic/resources/app/musicpic.png"
+        property string source: "qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg"
         property string fileName: "Picture.png"
         title: "查看图片"
         cancelText: "保存"

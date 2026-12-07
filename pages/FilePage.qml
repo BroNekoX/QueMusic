@@ -305,15 +305,10 @@ Item {
         }
     }
 
-    // 打开某个歌曲文件的所在文件夹（本地浏览器）
+    // 打开某个歌曲文件的所在文件夹（本地浏览器）；file:/// URL 的解码与父目录提取在 C++ 侧处理
     function openSongFolder(songPath: string): void {
-        let p = songPath || "";
-        if (p.startsWith("file:///"))
-            p = p.substring(8);
-        const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-        const dir = idx > 0 ? p.substring(0, idx) : p;
-        if (dir) {
-            Qt.openUrlExternally(dir);
+        if (songPath) {
+            MusicApi.revealInFileManager(songPath);
         } else {
             Options.warned("无法定位所在文件夹", 0);
         }
@@ -633,7 +628,7 @@ Item {
                                     tipText: listfolder.path ? "打开文件夹位置" : "应用逻辑文件夹（无磁盘路径）"
                                     onClicked: {
                                         if (listfolder.path) {
-                                            Qt.openUrlExternally(listfolder.path);
+                                            MusicApi.revealInFileManager(listfolder.path);
                                         } else {
                                             Options.warned("「我的文件夹」没有关联的磁盘路径", 0);
                                         }
@@ -955,7 +950,7 @@ Item {
                                     tipText: "打开文件夹位置"
                                     onClicked: {
                                         if (listLocalfolder.path) {
-                                            Qt.openUrlExternally(listLocalfolder.path);
+                                            MusicApi.revealInFileManager(listLocalfolder.path);
                                         } else {
                                             Options.warned("无法定位文件夹", 0);
                                         }
@@ -1601,7 +1596,7 @@ Item {
                 radius: 20
                 text: "文件夹中显示"
                 iconCharacter: "\uf0fb"
-                onClicked: Qt.openUrlExternally(localFileModel.folder)
+                onClicked: MusicApi.revealInFileManager(localFileModel.folder)
             }
             Row {
                 anchors.right: showInFolderBtn.left
