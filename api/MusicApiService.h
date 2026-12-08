@@ -227,6 +227,9 @@ public:
     Q_INVOKABLE void getUserFavoriteSongs(int page = 1, int pageSize = 20, int source = -1);
     Q_INVOKABLE void getFollowedArtists(int page = 1, int pageSize = 20, int source = -1);
 
+    // 该音源一次请求最多能取多少首歌单曲目（界面用它决定「播放整个歌单」的分页粒度）。
+    Q_INVOKABLE int playlistBulkLimit(int source = -1) const;
+
     Q_INVOKABLE bool playSong(const QVariantMap &song, int source = -1);
     Q_INVOKABLE bool downloadSong(const QVariantMap &song, int source = -1);
 
