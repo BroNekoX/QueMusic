@@ -190,6 +190,29 @@ void DaemonHost::initGlobalShortcuts()
         if (m_server && m_server->clientCount() > 0)
             m_server->broadcastEvent(IpcEvent::FavoritesChanged, {});
     });
+    // 主窗口显隐切换：daemon 不知道窗口真实可见状态，有活跃 UI 客户端时转交其自行判断
+    // （隐藏复用 UI 的 requestClose 关窗逻辑，显示走 showMainWindow）；无客户端则直接
+    // showUi 拉起 UI 进程
+    connect(m_hotkeys, &GlobalShortcutManager::mainWindowToggleRequested, this, [this] {
+        if (!m_server || m_quitting)
+            return;
+        if (!hasActiveUiClient()) {
+            showUi();
+            return;
+        }
+        for (QLocalSocket *client : std::as_const(m_uiClients)) {
+            if (client && !m_gracefulClosingClients.contains(client)) {
+#if defined(Q_OS_WIN)
+                // 切换可能落到"唤起"分支，与 showUi 的 AppRaise 分支同理：
+                // 投递前把前台资格转授给 UI 进程，避免 UI 侧激活被系统拒绝
+                const qint64 clientPid = m_uiClientPids.value(client);
+                if (clientPid > 0)
+                    AllowSetForegroundWindow(static_cast<DWORD>(clientPid));
+#endif
+                m_server->sendEvent(client, IpcEvent::AppToggleMainWindow);
+            }
+        }
+    });
 }
 
 bool DaemonHost::hasActiveUiClient() const

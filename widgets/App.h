@@ -59,6 +59,7 @@ private:
 
     void onIpcEvent(const QString &event, const QCborMap &payload);
     void applyRemoteMediaControls(const QCborMap &payload);
+    void toggleMainWindow();
     bool hasOtherVisibleWindows() const;
     void watchFloatingWindowsForAutoExit();
     void checkAutoExitAfterFloatingClose();

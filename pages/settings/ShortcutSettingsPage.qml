@@ -228,8 +228,8 @@ QScrollView {
         ListElement { name: "playerOptions"; desc: "播放器选项"; defau: "Ctrl+T" }
     }
 
-    // 系统全局快捷键动作（仅播放类；播放列表/音乐控制面板/播放器选项是窗口 UI 动作，仍仅应用内。
-    // 默认键位取自 Config.osHotkeyActions()，不在此重复）
+    // 系统全局快捷键动作（播放类 + 主窗口显隐；播放列表/音乐控制面板/播放器选项是
+    // 窗口 UI 动作，仍仅应用内。默认键位取自 Config.osHotkeyActions()，不在此重复）
     ListModel {
         id: osActionDefs
         ListElement { name: "play"; desc: "播放/暂停" }
@@ -242,6 +242,7 @@ QScrollView {
         ListElement { name: "mute"; desc: "静音切换" }
         ListElement { name: "abLoop"; desc: "A-B 片段循环" }
         ListElement { name: "favorite"; desc: "收藏当前曲目" }
+        ListElement { name: "mainWindow"; desc: "主窗口显隐" }
     }
 
     // 内容

@@ -97,6 +97,8 @@ App::App(QQmlEngine *engine)
         m_hotkeys = new GlobalShortcutManager(this);
         connect(m_hotkeys, &GlobalShortcutManager::favoriteToggled,
                 this, &FavoritesModel::reloadAll);
+        connect(m_hotkeys, &GlobalShortcutManager::mainWindowToggleRequested,
+                this, &App::toggleMainWindow);
     }
 
 #if defined(Q_OS_MACOS)
@@ -184,6 +186,8 @@ void App::onIpcEvent(const QString &event, const QCborMap &payload)
 {
     if (event == IpcEvent::AppRaise) {
         showMainWindow();
+    } else if (event == IpcEvent::AppToggleMainWindow) {
+        toggleMainWindow();
     } else if (event == IpcEvent::AppQuit) {
         if (m_quitting)
             return;
@@ -368,6 +372,19 @@ void App::requestClose()
 
     watchFloatingWindowsForAutoExit();
     QTimer::singleShot(0, this, &App::collapseToTray);
+}
+
+// 主窗口显隐切换（全局快捷键 mainWindow）：「隐」不是隐藏窗口，而是复用窗口关闭的
+// 同一条路径（requestClose → 关窗销毁 / 退出 UI 进程或整个应用，遵循 closeToManage 开关）；
+// 不可见、已销毁或最小化时走 showMainWindow 恢复。收起进行中（m_window 已置空）时
+// showMainWindow 经 m_showPending 在销毁完成后接力显示。
+void App::toggleMainWindow()
+{
+    if (m_window && m_window->isVisible() && m_window->visibility() != QWindow::Minimized) {
+        requestClose();
+        return;
+    }
+    showMainWindow();
 }
 
 void App::showMainWindow()
