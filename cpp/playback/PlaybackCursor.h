@@ -14,6 +14,9 @@ class PlaybackCursor
 public:
     enum Cycle { List = 0, One = 1, Shuffle = 2, Stop = 3 };
 
+    // 「上一首」能回退的最多步数
+    static constexpr int kMaxPlayed = 100;
+
     void setTracks(const QVector<QueueTrack> &tracks)
     {
         QMutexLocker lock(&m_mutex);
@@ -21,12 +24,16 @@ public:
         if (m_index >= m_tracks.size())
             m_index = int(m_tracks.size()) - 1;
         m_bag.clear();
+        m_played.clear();
     }
 
     void setIndex(int index)
     {
         QMutexLocker lock(&m_mutex);
+        const int previous = m_index;
         m_index = index >= 0 && index < m_tracks.size() ? index : -1;
+        if (previous >= 0 && previous != m_index)
+            pushPlayedLocked(previous);
         m_bag.removeAll(m_index);
     }
 
@@ -87,6 +94,8 @@ public:
             index = pickShuffle(true);
         else
             index = nextList();
+        if (index >= 0 && index != m_index)
+            pushPlayedLocked(m_index);
         if (index < 0)
             return -1;
         m_index = index;
@@ -100,7 +109,10 @@ public:
         QMutexLocker lock(&m_mutex);
         if (m_tracks.isEmpty())
             return -1;
+        const int previous = m_index;
         m_index = random && m_tracks.size() > 1 ? pickShuffle(true) : nextList();
+        if (m_index >= 0 && m_index != previous)
+            pushPlayedLocked(previous);
         return m_index;
     }
 
@@ -109,6 +121,16 @@ public:
         QMutexLocker lock(&m_mutex);
         if (m_tracks.isEmpty())
             return -1;
+        // 随机模式下「上一首」指的是上一首真的播过的歌；按队列下标回退会退到
+        // 一首根本没放过、甚至比当前还靠后的歌，用户想回去的那首就找不回来了。
+        if (m_cycle == Shuffle && !m_played.isEmpty()) {
+            const int index = takePlayedLocked();
+            if (index >= 0) {
+                m_index = index;
+                m_bag.removeAll(index);
+                return index;
+            }
+        }
         m_index = m_index > 0 ? m_index - 1 : int(m_tracks.size()) - 1;
         return m_index;
     }
@@ -163,6 +185,26 @@ private:
         trimRecent();
     }
 
+    void pushPlayedLocked(int index)
+    {
+        if (!valid(index))
+            return;
+        m_played.append(index);
+        while (m_played.size() > kMaxPlayed)
+            m_played.removeFirst();
+    }
+
+    // 弹出最近一首仍然有效的记录；队列变过导致下标失效的跳过
+    int takePlayedLocked()
+    {
+        while (!m_played.isEmpty()) {
+            const int index = m_played.takeLast();
+            if (valid(index))
+                return index;
+        }
+        return -1;
+    }
+
     void trimRecent()
     {
         while (m_recent.size() > m_avoid)
@@ -173,6 +215,7 @@ private:
     QVector<QueueTrack> m_tracks;
     QVector<int> m_bag;
     QVector<int> m_recent;
+    QVector<int> m_played;   // 实际播放顺序（不含当前），随机模式「上一首」用
     int m_index = -1;
     int m_cycle = List;
     int m_avoid = 2;
