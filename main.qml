@@ -149,13 +149,17 @@ Window {
     }
     // macOS 惯例 ⌘W 关窗（StandardKey.Close 在 Win/Linux 解析为 Ctrl+W）：
     // 走 onClosing → App.requestClose()，与标题栏关闭按钮同路径、遵守
-    // closeToManage。刻意用默认 WindowShortcut 上下文（勿改 ApplicationShortcut）：
-    // 只在主窗口为活动窗口时生效，MV 窗口/悬浮歌词聚焦时不会误关主窗口。
+    // closeToManage。用 ApplicationShortcut（勿改 WindowShortcut）：Qt 的
+    // QQuickShortcutContext 对 WindowShortcut 有 isBlockedByPopup 拦截——
+    // 播放列表等 CloseOnEscape Popup 一打开，主窗口所有 WindowShortcut 失活；
+    // ApplicationShortcut 不受影响（Esc 同理）。误关防护改在处理器里做：
+    // MV 窗口/悬浮歌词聚焦时主窗口非 active，直接 no-op。
     Shortcut {
         sequence: StandardKey.Close
-        context: Qt.WindowShortcut
+        context: Qt.ApplicationShortcut
         enabled: !Options.recordingShortCut
-        onActivated: window.close()
+        onActivated: if (window.active)
+            window.close()
     }
     // 键位与开关都走设置页（ShortCut / globalShortcut*）
     Instantiator {
