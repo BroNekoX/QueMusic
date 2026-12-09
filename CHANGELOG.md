@@ -5,6 +5,14 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 🐛 修复
+- Windows：设置页录制系统全局快捷键时，`Alt+Space` / `Shift+Alt+Space` 被窗口系统菜单
+  拦截、按键到不了录制器而无法录入；OS 级键位录制期间经 QWK 官方开关 `no-system-menu`
+  关闭其菜单触发面，并以原生消息过滤器吞掉该组合键、经信号直喂录制器，录制结束即恢复，
+  非录制态与其他平台行为不变
+
 ## [0.9.1] - 2026-12-06
 
 ### ⌨️ 系统全局快捷键

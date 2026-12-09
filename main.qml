@@ -38,6 +38,8 @@ Window {
         Options.mainSearchInput = mainSearchInput;
         Options.musicpic = picWidget;
         Options.mainTip = mainTip;
+        // 快捷键录制期切 no-system-menu 用；非原生平台注入 null（windowAgent 方法无空指针防护）
+        Options.windowAgent = nativeWindowPlatform ? windowAgent : null;
         // offscreen/minimal 等非原生平台没有真实窗口句柄，QWK 会拿到合成 winId
         // （offscreen 从 1 起）并在 CocoaWindowContext 里崩溃；仅原生平台挂载。
         // 跳过 setup 之后 context 为 null，后面所有 windowAgent 调用都必须带

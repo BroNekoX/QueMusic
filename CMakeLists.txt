@@ -58,6 +58,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpp/platform
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/desktopwidgets
     ${CMAKE_CURRENT_SOURCE_DIR}/widgets
     ${CMAKE_CURRENT_SOURCE_DIR}/cpp/playback
@@ -367,6 +368,8 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         cpp/platform/WindowsAppIdentity.h
         cpp/platform/WindowsForeground.cpp
         cpp/platform/WindowsForeground.h
+        cpp/platform/RecordingKeyCapture.cpp
+        cpp/platform/RecordingKeyCapture.h
         cpp/audio/AudioEngine.cpp
         cpp/audio/AudioEngine.h
         cpp/audio/AudioDsp.cpp
