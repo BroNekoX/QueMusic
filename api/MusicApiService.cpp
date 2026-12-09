@@ -810,6 +810,19 @@ void MusicApiService::getFollowedArtists(int page, int pageSize, int source)
     send(ApiAction::FollowedArtists, {{ApiArg::Page, page}, {ApiArg::PageSize, pageSize}}, source);
 }
 
+int MusicApiService::playlistBulkLimit(int source) const
+{
+    // 各音源一次请求最多能返回多少首歌单曲目。未列出的按界面分页大小（20）走，
+    // 这样「播放整个歌单」在最坏情况下也只是一页一页拉，不会拿没验证的上限去请求。
+    switch (resolveSource(source)) {
+    case ApiSource::Netease:
+        // /api/v3/song/detail 实测一次 1000 个 id 能过（2124 报 400），留一半余量。
+        return 500;
+    default:
+        return 20;
+    }
+}
+
 void MusicApiService::getHotPlaylistMenu(int type, int source)
 {
     send(ApiAction::HotPlaylistMenu, QVariantMap{{ApiArg::Type, type}}, source);
