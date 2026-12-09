@@ -4,6 +4,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
+import "../components/accountsource.js" as AccountSource
+
 import QueMusic 1.0
 
 Item {
@@ -13,12 +15,8 @@ Item {
     property int kind: 0 // 0 收藏歌曲 / 1 收藏歌单 / 2 关注歌手
     onKindChanged: accountLists.stack(kind);
 
-    readonly property bool loggedIn: platformSource === 0 ? AccountManager.kugouLoggedIn
-        : platformSource === 1 ? AccountManager.neteaseLoggedIn
-        : platformSource === 2 ? AccountManager.bilibiliLoggedIn
-        : platformSource === 3 ? AccountManager.qqLoggedIn
-        : platformSource === 4 ? AccountManager.spotifyLoggedIn
-        : AccountManager.appleLoggedIn
+    // 登录态一律现场问 AccountManager（映射见 AccountSource），不要读绑定缓存。
+    readonly property bool loggedIn: AccountSource.isLoggedIn(platformSource, AccountManager)
 
     readonly property string nickname: platformSource === 0 ? AccountManager.kugouNickname
         : platformSource === 1 ? AccountManager.neteaseNickname
@@ -45,7 +43,9 @@ Item {
         MusicApi.userFavoriteSongs.clear();
         MusicApi.userPlaylists.clear();
         MusicApi.followedArtists.clear();
-        if (!loggedIn) return;
+        // 直接问 AccountManager：loggedIn 是绑定，在信号处理器里读到的可能是切换前的旧值。
+        if (!AccountSource.isLoggedIn(source, AccountManager))
+            return;
         MusicApi.getUserFavoriteSongs(1, 20, source);
         MusicApi.getUserPlaylists(1, 20, source);
         MusicApi.getFollowedArtists(1, 20, source);
@@ -140,8 +140,28 @@ Item {
         Options.warned("已复制", 1);
     }
 
+    // 登录态一律现场问 AccountManager（见 isLoggedIn），所以这里不需要延后一帧：
+    // 之前空列表就是因为同步读到了 loggedIn 绑定的切换前缓存值。
     onPlatformSourceChanged: reload()
     Component.onCompleted: reload()
+
+    // 登录 / 登出之后要重新拉当前平台的列表：登录窗口关掉时账户页可能已经开着，
+    // 之前只在页面创建和切平台时刷新，登录完仍然停在「暂无内容」。
+    Connections {
+        target: AccountManager
+        function onKugouLoginChanged(): void { accountPage.reloadForLogin(0) }
+        function onNeteaseLoginChanged(): void { accountPage.reloadForLogin(1) }
+        function onBilibiliLoginChanged(): void { accountPage.reloadForLogin(2) }
+        function onQqLoginChanged(): void { accountPage.reloadForLogin(3) }
+        function onSpotifyLoginChanged(): void { accountPage.reloadForLogin(4) }
+        function onAppleLoginChanged(): void { accountPage.reloadForLogin(5) }
+    }
+
+    function reloadForLogin(source: int): void {
+        if (!AccountSource.isCurrentPlatform(platformSource, source))
+            return
+        reload()
+    }
 
     Item {
         id: accountMain
