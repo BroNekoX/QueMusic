@@ -21,6 +21,12 @@ QScrollView {
     width: parent ? parent.width : 0
     height: parent ? parent.height - 60 : 0
     visible: false
+    // 页面在录制中被销毁的兜底：恢复系统菜单属性 + 卸载原生过滤器（幂等）
+    Component.onDestruction: {
+        if (Options.windowAgent)
+            Options.windowAgent.setWindowAttribute("no-system-menu", false)
+        KeyCapture.endCapture()
+    }
 
     // 录制目标："app" 应用内快捷键 / "os" 系统全局快捷键；录制期间两种总开关都暂时关闭
     property string recordingLevel: "app"
@@ -144,21 +150,26 @@ QScrollView {
         }
     }
 
-    function keyEventToSequence(event: var): string {
-        const modifiers = []
-        if (event.modifiers & Qt.ControlModifier) modifiers.push("Ctrl")
-        if (event.modifiers & Qt.AltModifier) modifiers.push("Alt")
-        if (event.modifiers & Qt.ShiftModifier) modifiers.push("Shift")
-        const key = event.key
+    // 序列格式化单一事实源（修饰键固定 Ctrl→Alt→Shift 顺序，键名经 keyToString）：
+    // QML 路径（keyEventToSequence）与 Windows 原生兜底路径（KeyCapture.captured）共用
+    function modifiersAndKeyToSequence(modifiers: int, key: int): string {
+        const mods = []
+        if (modifiers & Qt.ControlModifier) mods.push("Ctrl")
+        if (modifiers & Qt.AltModifier) mods.push("Alt")
+        if (modifiers & Qt.ShiftModifier) mods.push("Shift")
         // 忽略单独的修饰键
         if (key === Qt.Key_Control || key === Qt.Key_Alt || key === Qt.Key_Shift || key === Qt.Key_Meta)
             return ""
         const keyName = keyToString(key)
         if (!keyName) return ""
-        let seq = modifiers.join("+")
+        let seq = mods.join("+")
         if (seq && keyName) seq += "+"
         seq += keyName
         return seq
+    }
+
+    function keyEventToSequence(event: var): string {
+        return modifiersAndKeyToSequence(event.modifiers, event.key)
     }
 
     // 开始录制（osLevel=false 应用内键位；true 系统全局键位）
@@ -174,6 +185,16 @@ QScrollView {
         Options.recordingShortCut = true   // 录制期间屏蔽所有全局快捷键
         keyCapture.forceActiveFocus()
         keyCapture.focus = true;
+        // OS 级录制的双层防线（实测：单靠 no-system-menu 属性挡不住原生 WM_SYSCHAR 菜单，
+        // 且 Alt+Space 键事件流经 Qt 时到不了 QML，必须原生层采集）：
+        // ① no-system-menu 关掉 QWK 自己的整套菜单触发帧（含 Ctrl+Alt+Space、先 Space 后
+        //    Alt 的顺序、WM_KEYDOWN 变体——这些是过滤器覆盖不到的缝隙）
+        // ② KeyCapture 原生过滤器吞掉 Space keydown（掐死 WM_SYSCHAR 产生源，原生菜单无从
+        //    出现），并经 captured 信号把键位直喂录制器；应用级不启用（死绑定，见上）
+        if (osLevel && Options.windowAgent)
+            Options.windowAgent.setWindowAttribute("no-system-menu", true)
+        if (osLevel)
+            KeyCapture.beginCapture()
         Options.warned("按下新的快捷键... (按 Esc 取消)", 0)
     }
 
@@ -188,6 +209,9 @@ QScrollView {
         recordingAction = ""
         recordingLevel = "app"
         keyCapture.focus = false
+        if (Options.windowAgent)
+            Options.windowAgent.setWindowAttribute("no-system-menu", false)   // 幂等恢复
+        KeyCapture.endCapture()   // 幂等：仅 OS 级录制期间真正安装过原生过滤器
         if (!success || !sequence) {
             Options.warned("已取消录制", 1)
             return
@@ -228,8 +252,8 @@ QScrollView {
         ListElement { name: "playerOptions"; desc: "播放器选项"; defau: "Ctrl+T" }
     }
 
-    // 系统全局快捷键动作（仅播放类；播放列表/音乐控制面板/播放器选项是窗口 UI 动作，仍仅应用内。
-    // 默认键位取自 Config.osHotkeyActions()，不在此重复）
+    // 系统全局快捷键动作（播放类 + 主窗口显隐；播放列表/音乐控制面板/播放器选项是
+    // 窗口 UI 动作，仍仅应用内。默认键位取自 Config.osHotkeyActions()，不在此重复）
     ListModel {
         id: osActionDefs
         ListElement { name: "play"; desc: "播放/暂停" }
@@ -242,6 +266,7 @@ QScrollView {
         ListElement { name: "mute"; desc: "静音切换" }
         ListElement { name: "abLoop"; desc: "A-B 片段循环" }
         ListElement { name: "favorite"; desc: "收藏当前曲目" }
+        ListElement { name: "mainWindow"; desc: "主窗口显隐" }
     }
 
     // 内容
@@ -283,6 +308,21 @@ QScrollView {
                     }
                     bottomLine: false
                 }
+            }
+        }
+
+        // Windows 原生采集兜底：OS 级录制期间 Alt(+修饰)+Space 被 QWK 转成系统菜单、QML 收
+        // 不到按键，由 RecordingKeyCapture 在原生层吞掉并上报（见 cpp/platform/RecordingKeyCapture）
+        Connections {
+            target: KeyCapture
+            function onCaptured(modifiers: int, key: int): void {
+                if (!page.isRecording || page.recordingLevel !== "os")
+                    return
+                const seq = page.modifiersAndKeyToSequence(modifiers, key)
+                if (!seq)
+                    return
+                page.stopRecording(true, seq)
+                Options.warned("设置已保存", 1)
             }
         }
 

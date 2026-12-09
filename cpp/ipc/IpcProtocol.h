@@ -117,6 +117,7 @@ namespace IpcEvent {
 // App / Session
 inline constexpr QLatin1StringView AppRaise("app.raise");
 inline constexpr QLatin1StringView AppQuit("app.quit");
+inline constexpr QLatin1StringView AppToggleMainWindow("app.toggleMainWindow");
 inline constexpr QLatin1StringView AppMediaControlsChanged("app.mediaControlsChanged");
 
 // AudioEngine

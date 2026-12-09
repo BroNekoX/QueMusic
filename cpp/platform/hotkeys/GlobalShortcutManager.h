@@ -43,6 +43,9 @@ public:
 signals:
     // 收藏切换在 daemon 侧落库后广播：UI 客户端的收藏模型跨进程，需要 reload 提示
     void favoriteToggled();
+    // 主窗口显隐切换：窗口真实状态只有 UI 进程知道（daemon 侧经 AppToggleMainWindow
+    // 事件转交，单进程宿主由 App 直连本信号），隐藏动作在 UI 侧复用 requestClose 关窗逻辑
+    void mainWindowToggleRequested();
 
 private:
     void bindPlayback();

@@ -5,6 +5,36 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+## [0.9.2] - 2026-12-09
+
+### ✨ 新功能
+- 系统全局快捷键新增「主窗口显隐」动作（默认 `Ctrl+Alt+W`）：无论应用是否聚焦都能拉起/
+  隐藏主窗口；分发不依赖播放状态，由 daemon 广播切换事件，隐藏复用关窗销毁路径，
+  行为与标题栏关闭按钮一致
+
+### 🐛 修复
+- Windows：设置页录制系统全局快捷键时，`Alt+Space` / `Shift+Alt+Space` 被窗口系统菜单
+  拦截、按键到不了录制器而无法录入；OS 级键位录制期间经 QWK 官方开关 `no-system-menu`
+  关闭其菜单触发面，并以原生消息过滤器吞掉该组合键、经信号直喂录制器，录制结束即恢复，
+  非录制态与其他平台行为不变
+- Windows：托盘点击、全局快捷键、SMTC 唤起时主窗口留在底层仅任务栏闪烁——双进程模式下
+  前台资格落在 daemon 进程，UI 进程 `SetForegroundWindow` 被系统拒绝；daemon 发唤起事件前
+  经 `AllowSetForegroundWindow` 转授前台资格，UI 侧新增原生激活兜底（`AttachThreadInput`），
+  顺带覆盖单进程模式与资格转授失效的时序场景
+- macOS：主窗口支持 `⌘W` 关窗（此前 Qt 默认菜单只有 ⌘Q，`⌘W` 从未生效）；走 `onClosing`
+  与关闭按钮同一路径，遵守 closeToManage 设置，Win/Linux 对应 `Ctrl+W`；仅在主窗口活动时
+  生效，避免 MV 窗口/悬浮歌词聚焦时误关，录制快捷键期间禁用
+- macOS：播放列表等 Popup 打开时 `⌘W` 失效——Qt 的 WindowShortcut 会被 CloseOnEscape
+  Popup 拦截，改用 ApplicationShortcut（同 Esc）并在处理器内做误关防护
+- macOS：根治启动时 daemon 留下的无圆点 Dock 图标（`LSUIElement`）
+
+### 🎨 UI 细节
+- 选择页面 UI 重做：选择操作条改为紧贴列表右下角的紧凑胶囊，去掉整条白色渐变区域；
+  修复窗口内容尺寸异常导致「全选 / 取消选择 / 文件夹中显示」被锚到左侧栏的问题；
+  歌曲与文件夹选择态改为与收藏页一致的连续选中段，补上选中/取消的淡入淡出与点击高光
+
 ## [0.9.1] - 2026-12-06
 
 ### ⌨️ 系统全局快捷键

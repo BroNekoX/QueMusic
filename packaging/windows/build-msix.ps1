@@ -9,7 +9,7 @@
       * 本地安装测试需要自签名证书，Subject 必须与 -Publisher 一致
 
     示例（一行）：
-      .\build-msix.ps1 -QtBin C:\Qt\6.12.1\llvm-mingw_64\bin -Publisher "CN=BroNekoX" -Version 0.9.1.0
+      .\build-msix.ps1 -QtBin C:\Qt\6.12.1\llvm-mingw_64\bin -Publisher "CN=BroNekoX" -Version 0.9.2.0
 
     上传 Microsoft Store 用 .msixupload；本地测试用 .msix。
 #>

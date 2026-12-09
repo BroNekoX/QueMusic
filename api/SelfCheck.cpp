@@ -9,6 +9,7 @@
 #include "LyricTimeline.h"
 #include "MusicSource.h"
 #include "OnlineListModel.h"
+#include "PlaybackCursor.h"
 #include "QualityHashCache.h"
 
 #include <QByteArray>
@@ -264,6 +265,96 @@ void checkLyrics(Report &report)
     report.check(LyricTimeline::indexAt(times, 999) == 2, "lyric last");
 }
 
+QVector<QueueTrack> cursorTracks(int count)
+{
+    QVector<QueueTrack> tracks;
+    tracks.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        QueueTrack track;
+        track.name = QStringLiteral("t%1").arg(i);
+        track.path = QStringLiteral("/tmp/selfcheck/%1.flac").arg(i);
+        tracks.append(track);
+    }
+    return tracks;
+}
+
+void checkPlaybackCursor(Report &report)
+{
+    // 列表模式：上一首/下一首按队列下标走
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(5));
+        cursor.setCycle(PlaybackCursor::List);
+        cursor.setIndex(0);
+        report.check(cursor.takeManual(false) == 1, "cursor list next");
+        report.check(cursor.takePrevious() == 0, "cursor list previous");
+    }
+
+    // 随机模式：手动「下一首」也要换一首，不能原地不动
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(20));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(7);
+        for (int i = 0; i < 8; ++i) {
+            const int before = cursor.index();
+            const int next = cursor.takeManual(true);
+            report.check(next >= 0 && next < 20 && next != before,
+                         "cursor shuffle manual next", QString::number(i));
+        }
+    }
+
+    // 随机模式：连续切歌后「上一首」按实际播放顺序回退
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(30));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(3);
+        QVector<int> played;
+        played.append(3);
+        for (int i = 0; i < 4; ++i)
+            played.append(cursor.takeManual(true));
+        report.check(cursor.takePrevious() == played.at(3), "cursor shuffle previous 1");
+        report.check(cursor.takePrevious() == played.at(2), "cursor shuffle previous 2");
+        report.check(cursor.takePrevious() == played.at(1), "cursor shuffle previous 3");
+    }
+
+    // 随机模式：上一首不能退到队列里的前一个下标
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(30));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(10);
+        cursor.takeManual(true);
+        report.check(cursor.takePrevious() == 10, "cursor shuffle previous returns played track");
+    }
+
+    // 播放顺序最多保留 100 条，用完之后退回队列下标
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(200));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(0);
+        for (int i = 0; i < 150; ++i)
+            cursor.takeManual(true);
+        for (int i = 0; i < PlaybackCursor::kMaxPlayed; ++i)
+            cursor.takePrevious();
+        const int before = cursor.index();
+        const int expected = before > 0 ? before - 1 : 199;
+        report.check(cursor.takePrevious() == expected,
+                     "cursor played history capped at 100");
+    }
+
+    // 单曲循环：上一首仍按队列下标走
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(5));
+        cursor.setCycle(PlaybackCursor::One);
+        cursor.setIndex(3);
+        report.check(cursor.takePrevious() == 2, "cursor repeat-one previous");
+    }
+}
+
 } // namespace
 
 QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
@@ -278,6 +369,7 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkRouter(context, report);
     checkDispatch(report);
     checkLyrics(report);
+    checkPlaybackCursor(report);
 
     if (context.qualityCache) {
         const QString probe = "__quemusic_selfcheck__";
