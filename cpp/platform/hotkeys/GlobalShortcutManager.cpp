@@ -90,6 +90,8 @@ const QVector<GlobalShortcutManager::ActionDef> &GlobalShortcutManager::actions(
         {QStringLiteral("seekForward"), QString()},
         {QStringLiteral("abLoop"),      QStringLiteral("Ctrl+Alt+B")},
         {QStringLiteral("favorite"),    QStringLiteral("Ctrl+Alt+F")},
+        // 主窗口显隐：分发不依赖 Playback，经 mainWindowToggleRequested 转交宿主/UI
+        {QStringLiteral("mainWindow"),  QStringLiteral("Ctrl+Alt+W")},
     };
     return table;
 }
@@ -192,6 +194,11 @@ void GlobalShortcutManager::apply()
 // 动作语义与 main.qml 应用内快捷键模型保持一致（播放/音量/快进快退/A-B/静音）
 void GlobalShortcutManager::dispatch(const QString &id)
 {
+    // 主窗口显隐不依赖 Playback（UI 关闭后托盘态也要能拉起），先于 m_playback 判空分发
+    if (id == QLatin1String("mainWindow")) {
+        emit mainWindowToggleRequested();
+        return;
+    }
     if (!m_playback)
         return;
     if (id == QLatin1String("play"))

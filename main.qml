@@ -38,6 +38,8 @@ Window {
         Options.mainSearchInput = mainSearchInput;
         Options.musicpic = picWidget;
         Options.mainTip = mainTip;
+        // 快捷键录制期切 no-system-menu 用；非原生平台注入 null（windowAgent 方法无空指针防护）
+        Options.windowAgent = nativeWindowPlatform ? windowAgent : null;
         // offscreen/minimal 等非原生平台没有真实窗口句柄，QWK 会拿到合成 winId
         // （offscreen 从 1 起）并在 CocoaWindowContext 里崩溃；仅原生平台挂载。
         // 跳过 setup 之后 context 为 null，后面所有 windowAgent 调用都必须带
@@ -149,13 +151,17 @@ Window {
     }
     // macOS 惯例 ⌘W 关窗（StandardKey.Close 在 Win/Linux 解析为 Ctrl+W）：
     // 走 onClosing → App.requestClose()，与标题栏关闭按钮同路径、遵守
-    // closeToManage。刻意用默认 WindowShortcut 上下文（勿改 ApplicationShortcut）：
-    // 只在主窗口为活动窗口时生效，MV 窗口/悬浮歌词聚焦时不会误关主窗口。
+    // closeToManage。用 ApplicationShortcut（勿改 WindowShortcut）：Qt 的
+    // QQuickShortcutContext 对 WindowShortcut 有 isBlockedByPopup 拦截——
+    // 播放列表等 CloseOnEscape Popup 一打开，主窗口所有 WindowShortcut 失活；
+    // ApplicationShortcut 不受影响（Esc 同理）。误关防护改在处理器里做：
+    // MV 窗口/悬浮歌词聚焦时主窗口非 active，直接 no-op。
     Shortcut {
         sequence: StandardKey.Close
-        context: Qt.WindowShortcut
+        context: Qt.ApplicationShortcut
         enabled: !Options.recordingShortCut
-        onActivated: window.close()
+        onActivated: if (window.active)
+            window.close()
     }
     // 键位与开关都走设置页（ShortCut / globalShortcut*）
     Instantiator {
