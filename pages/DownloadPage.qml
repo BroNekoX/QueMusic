@@ -11,6 +11,7 @@ Item {
 
     DownloadedMusicModel {
         id: downloadedModel
+        onTrashFailed: (message) => Options.warned(message, 2)
     }
 
     // 扫描下载目录

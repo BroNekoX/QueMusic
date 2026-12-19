@@ -37,7 +37,7 @@ public:
 
     static QString dataDir();
     static bool dbWritable(const QString &dbPath);
-    static void migrateFrom(const QString &oldDbPath, const QString &newDbPath);
+    static bool migrateFrom(const QString &oldDbPath, const QString &newDbPath);
     static QString cacheDir();
     static void ensureSchema(QSqlDatabase &db);
 

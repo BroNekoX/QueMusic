@@ -3,7 +3,6 @@
 #include "LocalMusicScanner.h"
 
 #include "module/CoverHelper.h"
-#include "DbService.h"
 #include "SearchResultModel.h"
 #include <QDir>
 #include <QDirIterator>
@@ -377,7 +376,7 @@ void LocalMusicScanner::startScan()
     m_worker->sortField = m_sortField;
     m_worker->sortReversed = m_sortReversed;
     // 与库里其它封面同目录（DbService 回退时也一致）
-    m_worker->cacheDir = DbService::cacheDir();
+    m_worker->cacheDir = CoverHelper::cacheDir();
 
     if (!m_scanning) {
         m_scanning = true;
