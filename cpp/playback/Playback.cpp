@@ -132,20 +132,10 @@ Playback::Playback(QObject *parent)
     // 在线流缓存：目录/上限跟随 Config；开关是否生效由各起播路径即时读取
     // （中途关闭不打断当前曲目，下一源起走直连）
     m_streamCache = new StreamCacheManager(this);
-    {
-        const QString cacheDir = config->streamCacheDir();
-        if (!cacheDir.isEmpty()) {
-            QDir().mkpath(cacheDir);
-            m_streamCache->setCacheDir(cacheDir);
-        }
-        m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
-    }
+    m_streamCache->setCacheDir(config->streamCacheStorageDir());
+    m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
     connect(config, &Config::streamCacheDirChanged, this, [this, config] {
-        const QString dir = config->streamCacheDir();
-        if (dir.isEmpty())
-            return;
-        QDir().mkpath(dir);
-        m_streamCache->setCacheDir(dir);
+        m_streamCache->setCacheDir(config->streamCacheStorageDir());
     });
     connect(config, &Config::streamCacheLimitMbChanged, this, [this, config] {
         m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
@@ -508,6 +498,8 @@ void Playback::adoptWebDavAudio(const QString &url, const QString &audioPath, co
 void Playback::releaseStreamSession()
 {
     m_streamStartTimer.stop();
+    m_streamSessionKey.clear();
+    m_streamStart = {};
     m_streamSessionStarted = false;
     m_engine.setStreamingHints(0, 0, {});
     if (m_streamSession) {
@@ -551,7 +543,7 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
     m_streamStartTimer.stop();
     m_streamSessionStarted = false;
     m_streamSessionKey = cacheKey;
-    m_streamStart = StreamStart{remoteUrl, headers, start};
+    m_streamStart = StreamStart{remoteUrl, headers, start, m_current.path};
 
     StreamCacheSession *session = m_streamCache ? m_streamCache->obtain(remoteUrl, headers, cacheKey)
                                                 : nullptr;
@@ -581,10 +573,8 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
         }
         if (guard->strategy() == StreamCacheSession::Strategy::Streamed) {
             // 边下边播：解码器读 .part，读到前沿等数据；总字节数用于按文件大小估时长的格式
-            const QPointer<StreamCacheSession> g = guard;
-            m_engine.setStreamingHints(0, guard->totalBytes(),
-                                       [g] { return g && g->isFeeding(); },
-                                       [g] { return g && g->complete(); });
+            m_engine.setStreamingHints(0, guard->totalBytes(), guard->feedingProbe(),
+                                       guard->completeProbe());
         } else {
             m_engine.setStreamingHints(0, 0, {});
         }
@@ -610,6 +600,10 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
 
 void Playback::fallbackFromStreamSession(bool discardCache)
 {
+    if (!m_streamSession || m_streamStart.trackPath != m_current.path) {
+        releaseStreamSession();
+        return;
+    }
     // 由 failed 回调 / 起播看门狗 / 缓存文件播放失败调用，且会话仍是当前曲目的。
     // 未起播：直连从头播；已起播后缓存断了：直连从当前位置续播，不从头来。
     const StreamStart info = m_streamStart;
@@ -617,6 +611,8 @@ void Playback::fallbackFromStreamSession(bool discardCache)
     const QPointer<StreamCacheSession> guard = m_streamSession;
 
     m_streamStartTimer.stop();
+    m_streamSessionKey.clear();
+    m_streamStart = {};
     m_streamSession = nullptr;
     m_streamSessionStarted = false;
     m_engine.setStreamingHints(0, 0, {});
@@ -940,6 +936,8 @@ void Playback::playLocalSong(const QString &path, const QString &name)
         playIndex(index);
         return;
     }
+    // 队列外的本地文件不经过 playIndex，也要取消旧歌的起播计时器。
+    releaseStreamSession();
     const QString title = name.isEmpty() ? QFileInfo(localPath).completeBaseName() : name;
     QueueTrack track;
     track.name = title;
@@ -1311,6 +1309,17 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
     if (m_onlinePending && !pending)
         return;
     m_onlinePending = false;
+    // 搜索结果直接点播不经过 playIndex。接受新请求后才归还旧会话；
+    // 此刻确定起播意图，后续异步回调须尊重用户在加载期间的暂停操作。
+    if (!pending) {
+        releaseStreamSession();
+        m_pauseTimer.stop();
+        setInplay(true);
+        if (streamCacheActive()) {
+            m_engine.clearNextSource();
+            m_engine.beginLoading();
+        }
+    }
     int index = m_queue.indexOfPath(hash);
     if (index < 0) {
         QueueTrack track;
@@ -1347,9 +1356,9 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
     }
     // 起播动作（本地缓存文件或回退直连的 playurl 都走这里，保持占位暂停/起播分支与现状一致）。
     // 暂停与否在调用时判断：开着在线缓存时它可能要等缓存就绪才被调用，期间用户可能按了暂停
-    const auto startSource = [this, pending](const QUrl &source, const QVariantMap &headers) {
+    const auto startSource = [this](const QUrl &source, const QVariantMap &headers) {
         m_engine.setSourceHeaders(headers);
-        if (pending && !m_inplay) {
+        if (!m_inplay) {
             m_engine.setSource(source);
             if (!m_pauseTimer.isActive())
                 m_engine.pause();

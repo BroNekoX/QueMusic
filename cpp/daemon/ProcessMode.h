@@ -49,6 +49,7 @@ struct LaunchOptions
     bool ipcSelfTest = false;
     bool singleProcess = false;
     bool daemon = false;
+    bool initialUiPending = false;
     bool ui = false;
     QString startupFile;
 };
@@ -70,6 +71,8 @@ inline LaunchOptions parseLaunchOptions(int argc, char *argv[])
             opts.singleProcess = true;
         } else if (qstrcmp(argv[i], "--daemon") == 0) {
             opts.daemon = true;
+        } else if (qstrcmp(argv[i], "--initial-ui-pending") == 0) {
+            opts.initialUiPending = true;
         } else if (qstrcmp(argv[i], "--ui") == 0) {
             opts.ui = true;
         } else {

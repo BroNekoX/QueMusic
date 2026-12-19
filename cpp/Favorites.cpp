@@ -43,12 +43,6 @@ struct FavoriteIndex {
 
 FavoriteIndex g_index;
 
-void ensureTypes(QHash<QString, QSet<QString>> &ids)
-{
-    for (const char *type : {"song", "playlist", "artist"})
-        ids.insert(QString::fromLatin1(type), QSet<QString>());
-}
-
 }
 
 FavoritesModel::FavoritesModel(QObject *parent)
@@ -165,7 +159,6 @@ void FavoritesModel::refreshIndex(bool force)
             while (query.next())
                 ids[query.value(0).toString()].insert(query.value(1).toString());
         }
-        ensureTypes(ids);
 
         DbService::post(QCoreApplication::instance(), [generation, ids] {
             if (!g_index.loading || generation != g_index.generation)
@@ -349,6 +342,64 @@ void FavoritesModel::writeFavorite(const QString &id, const QString &title,
             self->bumpRevision();
             if (self->m_filterType == type)
                 self->refreshModel();
+        });
+    });
+}
+
+void FavoritesModel::toggleSongFavorite(const FavoriteItem &song)
+{
+    if (song.id.isEmpty())
+        return;
+    QPointer<FavoritesModel> self(this);
+    DbService::instance()->submit([self, song](QSqlDatabase &db) {
+        // 首条语句直接写库，避免先读后写期间被另一进程改变收藏状态。
+        QSqlError error;
+        bool added = false;
+        if (!db.transaction()) {
+            error = db.lastError();
+        } else {
+            QSqlQuery query(db);
+            query.prepare(QStringLiteral("DELETE FROM favorites WHERE type='song' AND id=?"));
+            query.addBindValue(song.id);
+            if (!query.exec()) {
+                error = query.lastError();
+            } else if (query.numRowsAffected() == 0) {
+                query.prepare(QStringLiteral(
+                    "INSERT INTO favorites(id, title, artist, cover, source, duration, type, folder_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'song', "
+                    "(SELECT id FROM folders WHERE type='fav' ORDER BY id LIMIT 1))"));
+                query.addBindValue(song.id);
+                query.addBindValue(song.title);
+                query.addBindValue(song.artist);
+                query.addBindValue(song.cover);
+                query.addBindValue(song.source);
+                query.addBindValue(song.duration);
+                added = query.exec();
+                if (!added)
+                    error = query.lastError();
+            }
+            if (!error.isValid() && !db.commit())
+                error = db.lastError();
+            if (error.isValid())
+                db.rollback();
+        }
+        if (error.isValid())
+            DbService::markWriteFailed(error);
+        DbService::post(self, [self, id = song.id, added, error] {
+            if (!self)
+                return;
+            if (error.isValid()) {
+                emit self->errorOccurred(QStringLiteral("切换收藏失败：") + error.text());
+                return;
+            }
+            const QString type = QStringLiteral("song");
+            auto &ids = g_index.byType[type];
+            if (added)
+                ids.insert(id);
+            else
+                ids.remove(id);
+            self->bumpRevision();
+            emit self->favoriteChanged(id, type, added);
         });
     });
 }

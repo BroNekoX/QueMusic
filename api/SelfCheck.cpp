@@ -13,13 +13,17 @@
 #include "QualityHashCache.h"
 #include "audio/AudioDsp.h"
 #include "audio/FfmpegDecoder.h"
+#include "module/StreamCacheManager.h"
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMetaObject>
 #include <QModelIndex>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtEndian>
 
@@ -360,6 +364,59 @@ void checkFfmpegDecoder(Report &report)
     report.check(decoder.readFrames(buffer.data(), 1024) > 0, "ffmpeg decoder read after seek");
 }
 
+void checkStreamCache(Report &report)
+{
+    QTemporaryDir tmp;
+    report.check(tmp.isValid(), "stream cache temporary directory");
+    if (!tmp.isValid())
+        return;
+
+    StreamCacheManager cache;
+    cache.setCacheDir(tmp.path());
+    const auto seed = [](const QString &path, int size) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.resize(size);
+    };
+    const auto key = [](const QByteArray &id) {
+        return QString::fromLatin1(QCryptographicHash::hash("id:" + id, QCryptographicHash::Sha1).toHex());
+    };
+    const QString music = tmp.filePath("original.wav");
+    const QString other = tmp.filePath("other.part");
+    const QString track = tmp.filePath(key("track") + ".mp3");
+    const QString partial = tmp.filePath(key("skipped") + ".part");
+    if (!seed(music, 128) || !seed(other, 64) || !seed(track, 16) || !seed(partial, 32)) {
+        report.check(false, "stream cache seed files");
+        return;
+    }
+
+    report.check(cache.cacheUsageBytes() == 48, "stream cache counts only managed files");
+    cache.setLimitBytes(16);
+    // 命中预置文件，不依赖外部音源。
+    const QUrl url(QStringLiteral("http://127.0.0.1:1/track.mp3"));
+    auto *first = cache.obtain(url, {}, "track");
+    auto *second = cache.obtain(url, {}, "track");
+    report.check(first && first == second && first->complete(), "stream cache shared active hit");
+    report.check(!QFile::exists(partial) && QFile::exists(music) && QFile::exists(other),
+                 "stream cache evicts only idle cache entries");
+    report.check(cache.clearCache(), "stream cache clear");
+    cache.release(first);
+    report.check(QFile::exists(track), "stream cache keeps active file");
+    cache.release(second);
+    report.check(!QFile::exists(track) && QFile::exists(music) && QFile::exists(other),
+                 "stream cache deferred clear preserves unrelated files");
+
+    if (!seed(track, 8)) {
+        report.check(false, "stream cache replace file");
+        return;
+    }
+    auto *again = cache.obtain(url, {}, "track");
+    report.check(again && again->complete() && again->totalBytes() == 8,
+                 "stream cache rechecks disk after release");
+    cache.release(again);
+    report.check(cache.clearCache() && !QFile::exists(track) && QFile::exists(music)
+                 && QFile::exists(other), "stream cache clears only owned files");
+}
+
 void checkAudioDspLimiter(Report &report)
 {
     AudioDsp dsp;
@@ -463,6 +520,7 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkDispatch(report);
     checkLyrics(report);
     checkFfmpegDecoder(report);
+    checkStreamCache(report);
     checkAudioDspLimiter(report);
     checkPlaybackCursor(report);
 
