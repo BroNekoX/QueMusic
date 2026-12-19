@@ -256,7 +256,9 @@ static DaemonEnsureResult ensureDaemonRunning(const QString &exePath,
         return DaemonEnsureResult::LaunchUi;
     }
 
-    if (exePath.isEmpty() || !QProcess::startDetached(exePath, {QStringLiteral("--daemon")})) {
+    // 当前启动器会自行初始化首个 UI。后台在 AppHello 前也需要合并并发唤起。
+    if (exePath.isEmpty() || !QProcess::startDetached(exePath, {QStringLiteral("--daemon"),
+                                                               QStringLiteral("--initial-ui-pending")})) {
         qWarning() << "[Launcher] Failed to start daemon process:" << exePath;
         return DaemonEnsureResult::Failed;
     }
@@ -336,7 +338,7 @@ static int runSingleProcess(int argc, char *argv[])
     return exitCode;
 }
 
-static int runDaemon(int argc, char *argv[])
+static int runDaemon(int argc, char *argv[], bool initialUiPending)
 {
     setProcessMode(ProcessMode::Daemon);
     WindowsAppIdentity::applyProcessIdentity();
@@ -367,7 +369,7 @@ static int runDaemon(int argc, char *argv[])
     int exitCode = 0;
     {
         DaemonHost host;
-        if (!host.start())
+        if (!host.start(initialUiPending))
             return 0;
 
 #if defined(Q_OS_MACOS)
@@ -519,7 +521,7 @@ int main(int argc, char *argv[])
     }
 
     if (launch.daemon)
-        return runDaemon(argc, argv);
+        return runDaemon(argc, argv, launch.initialUiPending);
 
     const QString exePath = currentExecutablePath(argc > 0 ? argv[0] : nullptr);
     const DaemonEnsureResult ensured = ensureDaemonRunning(exePath, launch.startupFile, launch.ui);

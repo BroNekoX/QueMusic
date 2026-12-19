@@ -565,8 +565,7 @@ bool PlaybackRpcHandler::handlePlaybackRequest(QLocalSocket *client, qint64 id,
             // 目录扫描脏读无妨，仅用于设置页展示占用
             respondOk(client, id, {{QStringLiteral("usageBytes"), cache->cacheUsageBytes()}});
         } else if (action == QLatin1String("clear")) {
-            cache->clearCache();
-            respondOk(client, id, {{QStringLiteral("ok"), true}});
+            respondOk(client, id, {{QStringLiteral("ok"), cache->clearCache()}});
         } else {
             respondError(client, id, QStringLiteral("Unknown stream cache action: ") + action);
         }

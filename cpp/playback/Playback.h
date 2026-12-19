@@ -236,6 +236,7 @@ private:
         QUrl remoteUrl;
         QVariantMap headers;
         StartSourceFn start;
+        QString trackPath;
     };
     // 当前曲目的会话：QPointer 防悬挂；代数每次新会话递增，供回调丢弃切歌竞态下的过期事件
     QPointer<StreamCacheSession> m_streamSession;

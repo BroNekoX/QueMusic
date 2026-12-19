@@ -14,6 +14,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QCryptographicHash>
 #include <QtEndian>
 
@@ -69,6 +70,23 @@ CachePaths pathsFor(const QString &cacheDir, const QUrl &url, const QString &key
 {
     return { cacheDir + QLatin1Char('/') + key + QStringLiteral(".part"),
              cacheDir + QLatin1Char('/') + key + QLatin1Char('.') + extensionFor(url) };
+}
+
+bool usableCacheDir(const QString &path)
+{
+    const QFileInfo dir(path);
+    return !path.isEmpty() && dir.isDir() && dir.isReadable() && !dir.isSymLink() && !dir.isJunction();
+}
+
+// 统计、手动清理和容量淘汰必须使用相同的文件范围。格式与 pathsFor 一致。
+QFileInfoList cacheFiles(const QString &path)
+{
+    if (!usableCacheDir(path))
+        return {};
+    static const QRegularExpression name(QStringLiteral("\\A[0-9a-f]{40}\\.[a-z0-9]{1,8}\\z"));
+    QFileInfoList files = QDir(path).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::NoSort);
+    files.removeIf([](const QFileInfo &fi) { return !name.match(fi.fileName()).hasMatch(); });
+    return files;
 }
 
 // "bytes 0-65535/123456" → 123456（缺失 / "*" → -1）
@@ -145,41 +163,16 @@ void StreamCacheSession::start(const QVariantMap &headers)
     startProbe();
 }
 
-void StreamCacheSession::resumeAfterRelease()
-{
-    if (m_complete || m_failed || !m_stopped)
-        return;
-    m_stopped.store(false, std::memory_order_release);
-    switch (m_phase) {
-    case Phase::Probe:
-        startProbe();
-        break;
-    case Phase::Download:
-        // 以磁盘上 .part 的现状为续传基线（暂停期间可能被 clearCache 删掉）
-        m_resumeBase = m_rangeOk ? partSize() : 0;
-        m_bytes = m_resumeBase;
-        m_fetchValidated = false;
-        startFetch();
-        break;
-    case Phase::Done:
-        break;
-    }
-    emit progressed();   // feeding 恢复 true
-}
-
 void StreamCacheSession::handleReleased()
 {
+    if (!complete())
+        m_state->store(State::Stopped, std::memory_order_release);
     m_retryTimer.stop();
     abortProbe();
     abortFetch();
     closePartFile();
-    if (m_complete.load() && !m_finalized)
+    if (complete() && !m_finalized)
         tryFinalize();   // 边下边播期间 .part 交给了解码器，改名推迟到此刻
-    if (!m_complete.load() && !m_failed.load()) {
-        m_stopped.store(true, std::memory_order_release);
-        emit progressed();   // feeding → false
-    }
-    m_manager->onSessionSettled();   // clearCache 可能欠着这个会话的文件
 }
 
 qint64 StreamCacheSession::partSize() const
@@ -192,7 +185,6 @@ qint64 StreamCacheSession::partSize() const
 
 void StreamCacheSession::startProbe()
 {
-    m_phase = Phase::Probe;
     m_probeBuf.clear();
     m_probeHead.clear();
     m_probeStatus = 0;
@@ -246,7 +238,7 @@ void StreamCacheSession::finishProbe(bool networkError)
         reply->deleteLater();
     }
     m_probeBuf.clear();
-    if (m_stopped || m_failed)
+    if (!isFeeding())
         return;   // 归还 / 失败期间掐断后的残余回调
 
     m_rangeOk = !networkError && m_probeStatus == 206;
@@ -287,7 +279,6 @@ void StreamCacheSession::decideStrategyAndFetch()
 
     m_resumeBase = size;
     m_bytes = size;
-    m_phase = Phase::Download;
     if (m_strategy == Strategy::Streamed && !m_finalized)
         m_localPath = m_partPath;   // 边下边播：解码器从头到尾读的就是这个 .part
     m_fetchClock.start();
@@ -299,7 +290,7 @@ void StreamCacheSession::decideStrategyAndFetch()
 
 void StreamCacheSession::startFetch()
 {
-    if (m_fetchReply || m_failed || m_stopped)
+    if (m_fetchReply || !isFeeding())
         return;
     const bool resume = m_resumeBase > 0;
     closePartFile();
@@ -325,7 +316,7 @@ void StreamCacheSession::startFetch()
 // 断线重试：从 .part 现状续传
 void StreamCacheSession::onFetchRetry()
 {
-    if (m_stopped || m_failed || m_complete || m_fetchReply)
+    if (!isFeeding() || m_fetchReply)
         return;
     m_resumeBase = m_rangeOk ? partSize() : 0;
     m_bytes = m_resumeBase;
@@ -417,7 +408,7 @@ void StreamCacheSession::onFetchFinished()
     m_fetchReply = nullptr;
     closePartFile();
 
-    if (m_stopped || m_failed)
+    if (!isFeeding())
         return;   // 归还 / 失败时掐断的残余回调
     if (error != QNetworkReply::NoError) {
         handleFetchFailure(error, status, reason);
@@ -451,20 +442,17 @@ void StreamCacheSession::handleFetchFailure(int networkError, int httpStatus, co
 
 void StreamCacheSession::finishDownload()
 {
-    m_complete.store(true, std::memory_order_release);
-    m_phase = Phase::Done;
-
     // .part 已经交给解码器（Streamed 起播后）：此刻改名会让还没来得及 open 的解码线程找不到
     // 文件，转正推迟到引用归还后（Windows 上文件被占用本来也改不了名）。
     // 尚未交出路径的（WaitForComplete，或小文件没经过门控就下完）现在转正，ready 给出正式路径。
     if (!m_partHandedOut && !tryFinalize()) {
         if (m_strategy == Strategy::WaitForComplete) {
             // 等完整播的会话没有可播文件：按失败上报，调用方回退直连
-            m_complete.store(false, std::memory_order_release);
             failSession(QStringLiteral("缓存文件转正失败"));
             return;
         }
     }
+    m_state->store(State::Complete, std::memory_order_release);
     emit progressed();   // feeding → false
     emitReady();
     emit completed();
@@ -472,10 +460,9 @@ void StreamCacheSession::finishDownload()
 
 void StreamCacheSession::failSession(const QString &reason)
 {
-    if (m_failed.load())
+    if (!isFeeding())
         return;
-    m_failed.store(true, std::memory_order_release);
-    m_phase = Phase::Done;
+    m_state->store(State::Stopped, std::memory_order_release);
     m_retryTimer.stop();
     abortProbe();
     abortFetch();
@@ -506,10 +493,9 @@ bool StreamCacheSession::tryFinalize()
 void StreamCacheSession::initDirect(qint64 fileSize)
 {
     m_strategy = Strategy::Direct;
-    m_complete.store(true, std::memory_order_release);
     m_finalized = true;
     m_partHandedOut = false;
-    m_phase = Phase::Done;
+    m_state->store(State::Complete, std::memory_order_release);
     m_localPath = m_finalPath;
     m_totalBytes = fileSize;
     m_bytes = fileSize;
@@ -586,8 +572,10 @@ StreamCacheManager::StreamCacheManager(QObject *parent)
 
 void StreamCacheManager::setCacheDir(const QString &dir)
 {
-    if (dir.isEmpty())
+    if (!QDir::isAbsolutePath(dir)) {
+        m_cacheDir.clear();
         return;
+    }
     const QString normalized = QDir(dir).absolutePath();
     if (normalized == m_cacheDir)
         return;
@@ -608,35 +596,33 @@ StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMa
         qWarning() << "[stream-cache] 不支持的 URL:" << url.toString(QUrl::FullyEncoded);
         return nullptr;
     }
-    if (m_cacheDir.isEmpty()) {
-        qWarning() << "[stream-cache] 未设置缓存目录（先调 setCacheDir）";
+    if (!usableCacheDir(m_cacheDir)) {
+        qWarning() << "[stream-cache] 缓存目录不可用";
         return nullptr;
     }
 
     const QString key = cacheKeyFor(url, cacheKey);
-    if (auto it = m_sessions.constFind(key); it != m_sessions.cend()) {
+    const CachePaths paths = pathsFor(m_cacheDir, url, key);
+    if (auto it = m_sessions.constFind(paths.partPath); it != m_sessions.cend()) {
         StreamCacheSession *session = it.value();
         ++session->m_refCount;
-        if (session->m_complete.load() && !session->m_finalized)
-            session->tryFinalize();   // 归还时被解码器占着没改成名的，趁这次补上
         // 新接入方可能错过历史信号：按 queued 补发，等调用方 connect 完再送达
         if (session->m_readyEmitted)
             QMetaObject::invokeMethod(session, [session] { emit session->ready(); },
                                       Qt::QueuedConnection);
-        if (session->m_complete.load())
+        if (session->complete())
             QMetaObject::invokeMethod(session, [session] { emit session->completed(); },
                                       Qt::QueuedConnection);
-        if (session->m_stopped.load())
-            session->resumeAfterRelease();   // 归还时被暂停的会话：从当前阶段继续
         return session;
     }
 
-    const CachePaths paths = pathsFor(m_cacheDir, url, key);
+    if (QFileInfo(paths.partPath).isSymLink() || QFileInfo(paths.finalPath).isSymLink())
+        return nullptr;
     // LRU 在建会话前做：本次要用的文件必须先进保护名单
     pruneLru(QSet<QString>{ paths.partPath, paths.finalPath });
 
     auto *session = new StreamCacheSession(this, url, key, paths.partPath, paths.finalPath);
-    m_sessions.insert(key, session);
+    m_sessions.insert(paths.partPath, session);
     session->m_refCount = 1;
     const QFileInfo hitInfo(paths.finalPath);
     if (hitInfo.isFile() && hitInfo.size() > 0) {
@@ -667,8 +653,12 @@ void StreamCacheManager::release(StreamCacheSession *s)
     }
     if (--s->m_refCount > 0)
         return;
+    // 空闲时只保留磁盘内容。下次获取重新检查命中、续传偏移及最新播放地址。
+    forgetSession(s);
     s->handleReleased();
+    s->deleteLater();
     onSessionSettled();
+    pruneLru({});
 }
 
 void StreamCacheManager::discard(StreamCacheSession *s)
@@ -681,45 +671,49 @@ void StreamCacheManager::discard(StreamCacheSession *s)
     s->closePartFile();
     forgetSession(s);
     // 标记失败：解码线程的供数探针立即变 false，不再为这份文件等数据
-    s->m_failed.store(true, std::memory_order_release);
+    s->m_state->store(StreamCacheSession::State::Stopped, std::memory_order_release);
     s->m_refCount = 0;
     // 解码器可能还开着这个文件：类 Unix 上删除后已打开的句柄仍可读，Windows 上删不掉就留着
     QFile::remove(s->m_partPath);
     QFile::remove(s->m_finalPath);
+    s->deleteLater();
     onSessionSettled();
 }
 
 qint64 StreamCacheManager::cacheUsageBytes() const
 {
-    const QDir dir(m_cacheDir);
+    if (!usableCacheDir(m_cacheDir))
+        return -1;
     qint64 total = 0;
-    const QFileInfoList files = dir.entryInfoList(QDir::Files);
+    const QFileInfoList files = cacheFiles(m_cacheDir);
     for (const QFileInfo &fi : files)
         total += fi.size();
     return total;
 }
 
-void StreamCacheManager::clearCache()
+bool StreamCacheManager::clearCache()
 {
-    const QDir dir(m_cacheDir);
-    if (!dir.exists())
-        return;
+    if (!usableCacheDir(m_cacheDir))
+        return false;
+    bool ok = true;
     const QSet<QString> protect = protectedSessionPaths();
-    const QFileInfoList files = dir.entryInfoList(QDir::Files);
+    // 归还时 .part 可能已经改名，两个名字都要登记。旧目录内的会话不受影响。
+    for (const QString &path : protect) {
+        if (QFileInfo(path).absolutePath() == m_cacheDir)
+            m_deferredDeletes.insert(path);
+    }
+    const QFileInfoList files = cacheFiles(m_cacheDir);
     for (const QFileInfo &fi : files) {
         const QString path = fi.absoluteFilePath();
-        if (protect.contains(path)) {
-            // 活跃会话还占着：登记延迟删除，等引用归零 / 网络停止后补删
-            m_deferredDeletes.insert(path);
-            continue;
-        }
-        QFile::remove(path);
+        if (!protect.contains(path) && !QFile::remove(path))
+            ok = false;
     }
+    return ok;
 }
 
 void StreamCacheManager::forgetSession(const StreamCacheSession *session)
 {
-    const auto it = m_sessions.constFind(session->m_key);
+    const auto it = m_sessions.constFind(session->m_partPath);
     if (it != m_sessions.cend() && it.value() == session)
         m_sessions.erase(it);
 }
@@ -738,25 +732,21 @@ QSet<QString> StreamCacheManager::protectedSessionPaths() const
     return paths;
 }
 
-// LRU：目录占用超 limit 时，按 mtime 从老到新删完整文件。
-// .part（可能是唯一数据）与活跃会话文件绝不删；<=0 视为不限制。
+// 按 mtime 淘汰空闲文件（含未完成分片），始终保护活动会话和本次准备续传的文件。
 void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
 {
     if (m_limitBytes <= 0)
-        return;
-    const QDir dir(m_cacheDir);
-    if (!dir.exists())
         return;
     QSet<QString> protect = protectedSessionPaths();
     protect.unite(extraProtected);
 
     QMultiMap<qint64, QFileInfo> byMtime;   // key = mtime，老在前
     qint64 total = 0;
-    const QFileInfoList files = dir.entryInfoList(QDir::Files);
+    const QFileInfoList files = cacheFiles(m_cacheDir);
     for (const QFileInfo &fi : files) {
         total += fi.size();
         const QString path = fi.absoluteFilePath();
-        if (!path.endsWith(QLatin1String(".part")) && !protect.contains(path))
+        if (!protect.contains(path))
             byMtime.insert(fi.lastModified().toMSecsSinceEpoch(), fi);
     }
     while (total > m_limitBytes && !byMtime.isEmpty()) {
@@ -768,8 +758,7 @@ void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
         const qint64 size = fi.size();
         if (QFile::remove(fi.absoluteFilePath()))
             total -= size;
-        else
-            break;   // 删不掉（被占用）：避免死循环
+        // 已从候选表移除，单个文件被占用时仍可尝试其余候选。
     }
 }
 

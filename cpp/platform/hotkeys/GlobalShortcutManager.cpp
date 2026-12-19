@@ -230,16 +230,16 @@ void GlobalShortcutManager::toggleFavorite()
 {
     if (!m_playback || m_playback->musicHash().isEmpty())
         return;
-    if (!m_favorites)
+    if (!m_favorites) {
         m_favorites = new FavoritesModel(this);
-    const QString type = QStringLiteral("song");
-    const QString hash = m_playback->musicHash();
-    if (m_favorites->isFavorite(hash, type)) {
-        m_favorites->removeFavorite(hash, type);
-    } else {
-        m_favorites->addFavorite(hash, m_playback->musicTitle(), m_playback->musicArtist(),
-                                 m_playback->player()->urlStr(), m_playback->musicSource(),
-                                 int(m_playback->player()->duration()), type);
+        connect(m_favorites, &FavoritesModel::favoriteChanged, this, &GlobalShortcutManager::favoriteToggled);
     }
-    emit favoriteToggled();
+    FavoriteItem song;
+    song.id = m_playback->musicHash();
+    song.title = m_playback->musicTitle();
+    song.artist = m_playback->musicArtist();
+    song.cover = m_playback->player()->urlStr();
+    song.source = m_playback->musicSource();
+    song.duration = int(m_playback->player()->duration() / 1000);
+    m_favorites->toggleSongFavorite(song);
 }

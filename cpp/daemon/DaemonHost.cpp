@@ -91,11 +91,13 @@ DaemonHost::~DaemonHost()
         m_server->stop();
 }
 
-bool DaemonHost::start()
+bool DaemonHost::start(bool initialUiPending)
 {
     if (m_started)
         return true;
 
+    if (initialUiPending)
+        m_uiLaunchClock.start();
     m_server = new IpcServer(this);
     if (!m_server->start(ipcServerName())) {
         qInfo() << "[DaemonHost] Another daemon instance already owns IPC socket:" << ipcServerName();

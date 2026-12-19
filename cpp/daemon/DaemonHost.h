@@ -39,7 +39,7 @@ public:
     explicit DaemonHost(QObject *parent = nullptr);
     ~DaemonHost() override;
 
-    bool start();
+    bool start(bool initialUiPending = false);
     void showUi();
     void quitAll();
 
@@ -84,7 +84,7 @@ private:
     // 前须把托盘点击获得的前台资格转授给 UI 进程（见 showUi 的 Q_OS_WIN 分支）
     QHash<QLocalSocket *, qint64> m_uiClientPids;
     QSet<QLocalSocket *> m_gracefulClosingClients;
-    // 已 startDetached UI 进程但尚未等到其 AppHello 握手期间为 valid：
+    // 启动器或后台已经在启动 UI 但尚未等到其 AppHello 握手期间为 valid：
     // 这段窗口内的再次唤起请求直接忽略，避免快速连点托盘拉起多个 UI 进程
     QElapsedTimer m_uiLaunchClock;
     bool m_started = false;

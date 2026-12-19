@@ -63,6 +63,8 @@ public:
                                  const QString &artist, const QString &cover,
                                  int source, int duration, int folderId);
     Q_INVOKABLE void removeFavorite(const QString &id, const QString &type);
+    // 在数据库工作线程中切换，成功提交后发出 favoriteChanged。
+    void toggleSongFavorite(const FavoriteItem &song);
     Q_INVOKABLE bool isFavorite(const QString &id, const QString &type) const;
     Q_INVOKABLE void refresh() { refreshModel(); }
 

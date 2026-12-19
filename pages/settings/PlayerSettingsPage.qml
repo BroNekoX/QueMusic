@@ -196,7 +196,7 @@ QScrollView {
 
                 SettingsItemVisibleCard {
                     label: "缓存路径"
-                    tip: "更改后新缓存从新目录开始，旧目录不动"
+                    tip: "自定义缓存保存在所选目录的 QueMusic-StreamCache 子目录中，旧文件保留"
                     display: Config.streamCacheEnabled
                     Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
                     QButton {
@@ -221,13 +221,12 @@ QScrollView {
                     FolderDialog {
                         id: streamCacheFolderDialog
                         title: "选择在线音乐缓存目录"
-                        currentFolder: Config.streamCacheDir
+                        currentFolder: Config.streamCacheFolder
                         onAccepted: {
-                            let p = streamCacheFolderDialog.selectedFolder.toString();
-                            if (p.indexOf("file:///") === 0)
-                                p = p.substring(8);
-                            Config.streamCacheDir = p;
-                            Options.warned("已更改在线音乐缓存目录", 1);
+                            if (Config.selectStreamCacheFolder(streamCacheFolderDialog.selectedFolder))
+                                Options.warned("已更改在线音乐缓存目录", 1)
+                            else
+                                Options.warned("无法使用此目录，请选择可写的本地目录", 2)
                         }
                     }
                 }
@@ -246,8 +245,12 @@ QScrollView {
                         textColor: "#ffffff"
                         onClicked: Options.dialog.openSimpleDialog("清除缓存", "将删除全部已缓存的在线音乐文件，是否继续？",
                             function() {
-                                Config.clearStreamCache()
-                                Options.warned("已清除在线音乐缓存", 1)
+                                if (!Config.clearStreamCache())
+                                    Options.warned("未能清除全部缓存，请稍后重试", 2)
+                                else if (Config.streamCacheUsageBytes > 0)
+                                    Options.warned("使用中的缓存将在播放结束后清除", 1)
+                                else
+                                    Options.warned("已清除在线音乐缓存", 1)
                             })
                     }
                     Text {

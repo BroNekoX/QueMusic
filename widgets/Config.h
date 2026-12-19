@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include <QVariant>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -137,16 +138,19 @@ public:
     int streamCacheLimitMb() const { return m_streamCacheLimitMb; }
     // 未自定义时回退 <configDir>/stream_cache（与 cacheUrl 的“系统默认”回退风格一致）
     QString streamCacheDir() const;
+    QString streamCacheStorageDir() const;
+    Q_PROPERTY(QUrl streamCacheFolder READ streamCacheFolder NOTIFY streamCacheDirChanged FINAL)
+    QUrl streamCacheFolder() const { return QUrl::fromLocalFile(streamCacheDir()); }
+    Q_INVOKABLE bool selectStreamCacheFolder(const QUrl &folder);
     void set_streamCacheEnabled(bool enabled);
     void set_streamCacheLimitMb(int limitMb);
     void set_streamCacheDir(const QString &dir);
 
-    // 「在线音乐缓存」设置页的占用查询/清除：仅 UI 进程有效，daemon 进程内为 no-op；
-    // 走阻塞式 IpcClient::call（用法同 main.cpp AppHello），默认 -1 表示未知/查询失败（UI 显示 --）
+    // 多进程通过 IPC 查询，单进程直接操作播放端的缓存。-1 表示未知或查询失败。
     Q_PROPERTY(qint64 streamCacheUsageBytes READ streamCacheUsageBytes NOTIFY streamCacheUsageChanged FINAL)
     qint64 streamCacheUsageBytes() const { return m_streamCacheUsageBytes; }
     Q_INVOKABLE void refreshStreamCacheUsage();
-    Q_INVOKABLE void clearStreamCache();
+    Q_INVOKABLE bool clearStreamCache();
 
     // 系统全局快捷键注册状态（运行时信息，不落盘）：结构 {"backend": 后端名, "actions":
     // {动作id: registered/failed/off/unset/unsupported}}。宿主进程由 GlobalShortcutManager
