@@ -108,7 +108,7 @@ QScrollView {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
 
@@ -162,7 +162,7 @@ QScrollView {
                         radius: 8
                         color: Theme.primaryColor
                         border.color: Theme.secondaryColor
-                        border.width: 1
+                        border.width: 2
                     }
                 }
                 QButton {
@@ -188,7 +188,7 @@ QScrollView {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
 
@@ -214,7 +214,7 @@ QScrollView {
                     radius: 8
                     color: Theme.primaryColor
                     border.color: Theme.secondaryColor
-                    border.width: 1
+                    border.width: 2
                 }
             }
 
@@ -671,6 +671,18 @@ QScrollView {
                         letRight: true
                         switchTrue: Config.closeToManage
                         onToggled: Config.closeToManage = !Config.closeToManage
+                    }
+                }
+
+                SettingItemCard {
+                    label: "托盘左键点击"
+                    tip: "左键点击托盘图标时执行的动作；右键始终打开托盘菜单"
+                    QDrop {
+                        choice: Config.trayLeftClickAction
+                        model: ["打开托盘菜单", "打开主窗口", "播放/暂停"]
+                        onTransformed: (choiced) => {
+                            Config.trayLeftClickAction = choiced
+                        }
                     }
                 }
 

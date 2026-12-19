@@ -204,8 +204,10 @@ Item {
                         height: 32
                         radius: 16
                         color: musicsPage.musicMenuIndex === index ? Theme.themeColor : Theme.primaryColor
-                        border.color: Theme.sideColor
+                        border.color: musicsPage.musicMenuIndex === index ? Theme.themeColor : Theme.sideColor
                         border.width: 1
+                        Behavior on color { ColorAnimation { duration: 80 } }
+                        Behavior on border.color { ColorAnimation { duration: 80 } }
                         required property string modelData
                         required property int index
                         Rectangle {
@@ -284,8 +286,10 @@ Item {
                         height: 32
                         radius: 16
                         color: musicMenuPage.musicMenuIndex === playlistMenuRow.index ? Theme.themeColor : Theme.primaryColor
-                        border.color: Theme.sideColor
+                        border.color: musicMenuPage.musicMenuIndex === playlistMenuRow.index ? Theme.themeColor : Theme.sideColor
                         border.width: 1
+                        Behavior on color { ColorAnimation { duration: 80 } }
+                        Behavior on border.color { ColorAnimation { duration: 80 } }
                         Rectangle {
                             anchors.fill: parent
                             radius: 16
@@ -524,8 +528,10 @@ Item {
                         height: 32
                         radius: 16
                         color: album.singerTypeIndex === singerTypeRow.index ? Theme.themeColor : Theme.primaryColor
-                        border.color: Theme.sideColor
+                        border.color: album.singerTypeIndex === singerTypeRow.index ? Theme.themeColor : Theme.sideColor
                         border.width: 1
+                        Behavior on color { ColorAnimation { duration: 80 } }
+                        Behavior on border.color { ColorAnimation { duration: 80 } }
                         Rectangle {
                             anchors.fill: parent
                             radius: 16

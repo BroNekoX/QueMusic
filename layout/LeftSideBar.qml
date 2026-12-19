@@ -14,6 +14,8 @@ Rectangle {
     property color choiceColor: Theme.hoverColor
     property color choiceTextColor: Theme.fontColor
     property int choiceIndex: 0
+    property real labelOpacity: Options.isSmall ? 0 : 1
+    Behavior on labelOpacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
     required property Item mainCont
     color: Theme.secondaryColor
 
@@ -144,9 +146,8 @@ Rectangle {
             font.bold: true
             verticalAlignment: Text.AlignVCenter
             color: Theme.fontColor
-            opacity: Options.isSmall ? 0 : 1
+            opacity: sidebar.labelOpacity
             visible: opacity !== 0
-            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         }
         Rectangle {
             x: 140
@@ -155,8 +156,8 @@ Rectangle {
             height: 20
             color: Theme.themeColor
             radius: 6
-            opacity: appText.opacity
-            visible: appText.visible
+            opacity: sidebar.labelOpacity
+            visible: opacity !== 0
             Text {
                 anchors.centerIn: parent
                 text: "Beta"
@@ -171,7 +172,7 @@ Rectangle {
     //分隔条
     Rectangle {
         x: 20
-        width: 34 + appText.opacity * 136//Options.isSmall ? 34 : 170
+        width: 34 + sidebar.labelOpacity * 136//Options.isSmall ? 34 : 170
         height: 1
         color: Theme.sideColor
         y: 173
@@ -226,7 +227,7 @@ Rectangle {
             }
 
             Text {
-                x: 1 + appText.opacity * 5
+                x: 1 + sidebar.labelOpacity * 5
                 y: 0
                 z: 1
                 width: 42
@@ -246,8 +247,8 @@ Rectangle {
                 width: 140
                 height: 42
                 text: navDelegate.model.display
-                opacity: appText.opacity
-                visible: appText.visible
+                opacity: sidebar.labelOpacity
+                visible: opacity !== 0
                 color: navDelegate.isSelected ? sidebar.choiceTextColor : Theme.textColor
                 font.bold: navDelegate.isSelected
                 font.pixelSize: Style.textmain

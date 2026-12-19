@@ -15,21 +15,20 @@
 GUI 线程：setSource/setPosition/… 只写状态 + 置标志，不碰音频数据
    │  m_openRequest / m_seekRequest / m_pendingUrl(锁)
    ▼
-解码线程 std::thread decodeLoop()
+解码线程 std::thread decodeLoop()（Win ABOVE_NORMAL / macOS QOS_CLASS_USER_INTERACTIVE）
    FfmpegDecoder.open() → setTargetFormat(targetRate, channels)
    readFrames() 每块 kMaxChunkFrames=4096 帧 float32 交错
    → m_rings[m_ringGen & 1].write()          （SPSC 无锁环，2 秒容量）
    │
    ▼
-输出线程 QThread("QueMusicAudioOutput")
-   QAudioSink(拉模式) → 内部定时器 → EngineIoDevice::readData()
-   → AudioEngine::render(data, maxlen)                     ← 音频回调
+音频输出线程（QAudioSink 拉模式：EngineIoDevice → QAudioSink）
+   → AudioEngine::render(data, maxlen)                     ← 每次按设备需求拉取 ≤4096 帧
         ring.read() → [可选] PitchShifter(SOLA+重采样) → AudioDsp::process()
-        → 频谱句柄 push → 写设备缓冲（float 直写 / int16 转换）
+        → 频谱句柄 push → 写硬件缓冲（float 直写 / int16 转换）
 ```
 
-- `EngineIoDevice`（`QIODevice` 子类，非 QObject 派生自 QIODevice）只做转发：`readData() → AudioEngine::render()`；`isSequential()==true`，`bytesAvailable()` 恒返回 `1<<20`。
-- 「音频回调线程」在本项目里就是 `m_outputThread`（Qt 拉模式的时间驱动），**不是** OS 实时线程；但它与 GUI 线程隔离，GUI 卡顿不影响出声（代码注释：`sink 与它的拉取定时器都归输出线程，GUI 卡顿影响不到音频`）。
+- 输出层使用 Qt 6.10.3 可用的 `QAudioSink::start(QIODevice*)` 拉模式：`EngineIoDevice` 把 `render()` 接到 QAudioSink 的读取请求；输出缓冲用 `setBufferSize` 按 `bufferMs`（10–100 ms）设置，避免设备侧预读过多导致歌曲尾部提前切歌。`m_outputThread` 负责 `QAudioSink` 生命周期与渲染，解码线程仍独立。
+- macOS 播放态通过 `MacPlaybackActivity` 持有 `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`，防止窗口最小化或切焦点时 App Nap 节流解码线程。
 
 ### 3.1.2 线程与对象归属
 

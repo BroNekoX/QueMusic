@@ -10,10 +10,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFuture>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QUrl>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 
@@ -93,6 +95,36 @@ void WebDavCache::cache(const QString &url, const QString &authHeader, const QSt
     startNext();
 }
 
+void WebDavCache::adoptAudio(const QString &url, const QString &audioPath,
+                             const QString &authHeader, const QString &lyricsUrl,
+                             const QString &coverUrl)
+{
+    if (url.isEmpty() || audioPath.isEmpty() || !QFileInfo::exists(audioPath))
+        return;
+    const QString existing = cachedAudioFor(url);
+    if (!existing.isEmpty()) {
+        emit cached(url, existing);
+        return;
+    }
+    for (const Task &queued : m_queue) {
+        if (queued.url == url)
+            return;                          // 已在排队或进行中（自己下 / 收编中）
+    }
+
+    Task task;
+    task.url = url;
+    task.authHeader = authHeader;
+    task.dir = cachedDirFor(url);
+    task.audioName = QUrl(url).fileName();
+    if (task.audioName.isEmpty())
+        task.audioName = QStringLiteral("audio");
+    task.lyricsUrl = lyricsUrl;
+    task.coverUrl = coverUrl;
+    task.localAudio = audioPath;
+    m_queue.append(task);
+    startNext();
+}
+
 void WebDavCache::startNext()
 {
     if (m_busy || m_queue.isEmpty())
@@ -108,6 +140,29 @@ void WebDavCache::downloadNext(Task *task)
     while (task->step < 3) {
         QString source;
         QString target;
+        if (task->step == 0 && !task->localAudio.isEmpty()) {
+            // 收编在线音乐缓存下完的文件。几十 MB 的 flac 在主线程拷贝会卡住事件循环：放到线程池，
+            // 拷完再接着取歌词/封面
+            QDir().mkpath(task->dir);
+            const QString from = task->localAudio;
+            const QString targetPath = task->dir + QLatin1Char('/') + task->audioName;
+            const QString url = task->url;
+            (void)QtConcurrent::run([from, targetPath] {
+                QFile::remove(targetPath);
+                return QFile::copy(from, targetPath);
+            }).then(this, [this, url, from](const QFuture<bool> &future) {
+                if (!future.result())
+                    qWarning() << "[webdav-cache] 收编缓存音频失败:" << from;
+                if (m_queue.isEmpty() || m_queue.first().url != url) {
+                    m_busy = false;
+                    startNext();
+                    return;
+                }
+                ++m_queue.first().step;
+                downloadNext(&m_queue.first());
+            });
+            return;
+        }
         if (task->step == 0) {
             source = task->url;
             target = task->audioName;

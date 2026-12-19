@@ -447,10 +447,10 @@ Item {
             width: parent.width
             spacing: 10
             Component.onCompleted: {
-                fieldName.inputText = serverDialog.nameText;
-                fieldUrl.inputText = serverDialog.urlText;
-                fieldUser.inputText = serverDialog.userText;
-                fieldPass.inputText = serverDialog.passText;
+                fieldName.text = serverDialog.nameText;
+                fieldUrl.text = serverDialog.urlText;
+                fieldUser.text = serverDialog.userText;
+                fieldPass.text = serverDialog.passText;
             }
 
             Text {
@@ -459,11 +459,14 @@ Item {
                 font.pixelSize: Style.textmain
                 opacity: 0.65
             }
-            QInput {
+            QTextField {
                 id: fieldName
                 width: parent.width
                 height: 36
-                onInputTextChanged: serverDialog.nameText = inputText;
+                leftPadding: 12
+                font.pixelSize: Style.textmain
+                verticalAlignment: Text.AlignVCenter
+                onTextChanged: serverDialog.nameText = text;
             }
 
             Text {
@@ -472,11 +475,15 @@ Item {
                 font.pixelSize: Style.textmain
                 opacity: 0.65
             }
-            QInput {
+            QTextField {
                 id: fieldUrl
                 width: parent.width
                 height: 36
-                onInputTextChanged: serverDialog.urlText = inputText;
+                leftPadding: 12
+                font.pixelSize: Style.textmain
+                verticalAlignment: Text.AlignVCenter
+                placeholderText: "https://dav.example.com/"
+                onTextChanged: serverDialog.urlText = text;
             }
 
             Text {
@@ -485,11 +492,14 @@ Item {
                 font.pixelSize: Style.textmain
                 opacity: 0.65
             }
-            QInput {
+            QTextField {
                 id: fieldUser
                 width: parent.width
                 height: 36
-                onInputTextChanged: serverDialog.userText = inputText;
+                leftPadding: 12
+                font.pixelSize: Style.textmain
+                verticalAlignment: Text.AlignVCenter
+                onTextChanged: serverDialog.userText = text;
             }
 
             Text {
@@ -498,17 +508,22 @@ Item {
                 font.pixelSize: Style.textmain
                 opacity: 0.65
             }
-            QInput {
+            QTextField {
                 id: fieldPass
                 width: parent.width
                 height: 36
+                leftPadding: 12
+                rightPadding: 44
+                font.pixelSize: Style.textmain
+                verticalAlignment: Text.AlignVCenter
                 echoMode: TextInput.Password
-                onInputTextChanged: serverDialog.passText = inputText;
+                onTextChanged: serverDialog.passText = text;
                 SButton {
                     width: 36
                     height: 36
-                    radius: parent.radius
+                    radius: Style.labelRadius
                     anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     buttonColor: "transparent"
                     iconCharacter: parent.echoMode === TextInput.Password ? "\uf001" : "\uf11f"
                     onClicked: {

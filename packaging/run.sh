@@ -37,7 +37,7 @@ if [ -z "$QT_LIB" ]; then
     QT_LIB="$(ls -d "$HOME"/Qt/6.*/gcc_64/lib /opt/Qt/6.*/gcc_64/lib /opt/qt6/lib 2>/dev/null | tail -n1)"
 fi
 
-# Qt 放在前面：宿主自己那套 ffmpeg（只要是 7.x，SONAME 就是 libavcodec.so.61）
+# Qt 放在前面：宿主自己那套 ffmpeg（只要是 9.x，SONAME 就是 libavcodec.so.61）
 # 会被优先使用；宿主没有时自动落到包内 bin/ 里自带的那份。
 if [ -n "$QT_LIB" ] && [ -d "$QT_LIB" ]; then
     LIB_PATH="$QT_LIB:$LIB_PATH"

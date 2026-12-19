@@ -24,12 +24,14 @@ QtObject {
     property NumberAnimation settingOutAnime
     property QTextField mainSearchInput
     property QTip mainTip
+    // QWK 窗口代理（main.qml 注入；非原生平台为 null）：快捷键录制期经它切 no-system-menu
+    property var windowAgent: null
 
     // main状态
     property int exitIndex: 0          // 要求主界面切到的页
     property bool homeLoaded: false    // 首页是否已加载
     property bool recordingShortCut: false
-    readonly property int versionCode: 81
+    readonly property int versionCode: 90
     readonly property int pluginApi: 20
     property string searchText: ""
     property int searchTab: 0

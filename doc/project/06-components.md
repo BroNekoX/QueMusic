@@ -310,7 +310,7 @@ QOptionDialog {                            // 继承而非重写：自带模糊�
 | `translateModel` : var | `MusicApi.lyricsTranslate \|\| []` | 译文，与行同下标 |
 | `currentIndex` : int | `MusicApi.lyricIndex` | 当前行，宿主算好 |
 | `title` / `artist` : string | `Playback.musicTitle` / `Playback.musicArtist` | — |
-| `coverUrl` : string | `Playback.player.urlStr`（回退 `qrc:/QueMusic/resources/app/musicpic.png`） | — |
+| `coverUrl` : string | `Playback.player.urlStr`（回退 `qrc:/QueMusic/resources/app/rainbowMusicIcon.jpg`） | — |
 | `mainColor` / `secondColor` / `thirdColor` : color | `PlayerMaxCenter` 抽色结果（封面色动画） | 背景着色器主色 |
 | `hideHeight` : int | `PlayerMaxCenter.hideHeight` | 沉浸模式偏移（0 / 76） |
 | `lyricSize` : int | `Style.lyricSize` | 歌词字号档 |

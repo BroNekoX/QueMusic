@@ -3,8 +3,8 @@
 IDI_ICON1 ICON "resources/icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -21,12 +21,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "QueMusic Contributors"
             VALUE "FileDescription", "QueMusic"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", "@PROJECT_VERSION@.0"
             VALUE "InternalName", "QueMusic"
             VALUE "LegalCopyright", "Copyright (c) 2026 QueMusic Contributors"
             VALUE "OriginalFilename", "QueMusic.exe"
             VALUE "ProductName", "QueMusic"
-            VALUE "ProductVersion", "0.8.1.0"
+            VALUE "ProductVersion", "@PROJECT_VERSION@.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -52,7 +52,7 @@ Item {
     function revealRow(index: int): void {
         const item = itemAt(index)
         if (item && item.fileUrl)
-            Qt.openUrlExternally(MusicApi.downloader.effectiveDownloadDir())
+            MusicApi.revealInFileManager(MusicApi.downloader.effectiveDownloadDir())
     }
 
     function removeRow(index: int): void {
@@ -138,7 +138,7 @@ Item {
             iconCharacter: "\uf0fb"
             buttonColor: Theme.primaryColor
             onClicked: {
-                Qt.openUrlExternally(MusicApi.downloader.effectiveDownloadDir());
+                MusicApi.revealInFileManager(MusicApi.downloader.effectiveDownloadDir());
             }
         }
     }

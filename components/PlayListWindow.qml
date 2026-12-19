@@ -2,6 +2,9 @@
 // Copyright (c) 2026 QueMusic Contributors
 //
 import QtQuick
+
+import "../components/playlistqueue.js" as PlaylistQueue
+
 import QueMusic 1.0
 
 Item {
@@ -57,6 +60,157 @@ Item {
         animeOutList[animeType].running = true;
         Options.exitIndex -= 1;
     }
+
+    // ── 整个歌单入队（播放 / 加入播放列表）──────────────────────────────
+    // 歌单曲目是分页拉的，只把「当前已加载的 20 首」塞进队列，等于放不了整张歌单。
+    // 这里按音源允许的最大分页逐页请求，全部到齐后一次性入队；逐页而非并发，
+    // 保证队列顺序与歌单一致。
+    //
+    // 推进靠 playlistSong.countChanged 信号，不做定时轮询；bulkWatchdog 只在
+    // 某一页迟迟不返回时兜底，避免界面一直卡在「正在加载」。
+    property bool bulkLoading: false
+    property bool bulkPlayOnReady: false
+    property int bulkPage: 0
+    property int bulkPages: 0
+    property int bulkSize: 20
+    property int bulkTarget: 0
+
+    // 再点一次就能取消正在进行的加载（大歌单可能要几分钟）
+    function queueWholePlaylist(playOnReady: bool): void {
+        if (root.bulkLoading) {
+            root.cancelBulk();
+            return;
+        }
+        const total = root.duration;
+        if (total <= 0) {
+            Options.warned("歌单信息未加载，无法整体加入", 0);
+            return;
+        }
+        const size = PlaylistQueue.bulkSize(MusicApi.playlistBulkLimit(root.songSource), total);
+        const pages = PlaylistQueue.pageCount(total, size);
+        const seconds = PlaylistQueue.estimateSeconds(pages, size);
+
+        // 批量加载是「一次接一次地要数据」，大歌单会连着要几百次，容易被平台
+        // 判成异常访问。所以：短的直接做，长一点先问一句，太久的不做。
+        if (PlaylistQueue.isTooLarge(seconds)) {
+            Options.warned("歌单过大，整体加入约需 "
+                           + PlaylistQueue.humanDuration(seconds) + "，已取消", 2);
+            return;
+        }
+        if (PlaylistQueue.needsConfirm(seconds) && Options.dialog) {
+            Options.dialog.openSimpleDialog(
+                "加载整个歌单",
+                "共 " + total + " 首，加载约需 " + PlaylistQueue.humanDuration(seconds)
+                    + "。过程中可再次点击按钮取消。",
+                function() { root.startBulk(playOnReady); });
+            return;
+        }
+        root.startBulk(playOnReady);
+    }
+
+    function startBulk(playOnReady: bool): void {
+        const total = root.duration;
+        root.bulkSize = PlaylistQueue.bulkSize(MusicApi.playlistBulkLimit(root.songSource), total);
+        root.bulkTarget = total;
+        root.bulkPages = PlaylistQueue.pageCount(total, root.bulkSize);
+        root.bulkPage = 0;
+        root.bulkPlayOnReady = playOnReady;
+        root.bulkLoading = true;
+        MusicApi.playlistSong.clear();
+        Options.warned("歌单加载中（" + total + " 首）…", 1);
+        root.nextBulkPage();
+    }
+
+    function cancelBulk(): void {
+        if (!root.bulkLoading)
+            return;
+        bulkWatchdog.stop();
+        bulkPace.stop();
+        root.bulkLoading = false;
+        Options.warned("已取消", 0);
+    }
+
+    function nextBulkPage(): void {
+        root.bulkPage += 1;
+        MusicApi.getPlaylistSongs(root.id, root.bulkPage, root.bulkSize, root.songSource);
+        bulkWatchdog.restart();
+    }
+
+    // 每来一批数据就被 countChanged 调一次；数据没到齐就等下一次信号
+    function bulkAdvanced(): void {
+        if (!root.bulkLoading)
+            return;
+        const want = PlaylistQueue.expectedAfterPage(root.bulkPage, root.bulkSize, root.bulkTarget);
+        if (MusicApi.playlistSong.count < want)
+            return;
+        if (root.bulkPage >= root.bulkPages) {
+            root.finishBulk();
+            return;
+        }
+        // 歇一下再要下一页：把突击变成匀速，降低被平台限流的概率
+        bulkPace.restart();
+    }
+
+    function finishBulk(): void {
+        bulkWatchdog.stop();
+        root.bulkLoading = false;
+        const loaded = MusicApi.playlistSong.count;
+        const rows = [];
+        for (let i = 0; i < loaded; ++i) {
+            const item = MusicApi.playlistSong.get(i);
+            if (!item || !item.hash)
+                continue;
+            rows.push({ name: item.title, path: item.hash,
+                        artist: item.artist, source: item.source || root.songSource });
+        }
+        const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0;
+        if (added === 0) {
+            if (root.bulkPlayOnReady) {
+                const first = MusicApi.playlistSong.get(0);
+                if (first && first.hash)
+                    MusicApi.playSong(first);
+            } else {
+                Options.warned("列表中的歌曲都已在播放列表中", 0);
+            }
+            return;
+        }
+        if (root.bulkPlayOnReady)
+            Playback.playIndex(Options.queue.count - added);
+        Options.warned(added === root.bulkTarget
+                       ? "已加入播放列表（" + added + " 首）"
+                       : "已加入播放列表（" + added + " / " + root.bulkTarget + " 首）", 1);
+    }
+
+    Connections {
+        target: MusicApi.playlistSong
+        enabled: root.bulkLoading
+        function onCountChanged(): void { root.bulkAdvanced() }
+    }
+
+    // 两页之间主动停一下，让请求节奏均匀
+    Timer {
+        id: bulkPace
+        interval: PlaylistQueue.PAGE_INTERVAL_MS
+        repeat: false
+        onTriggered: {
+            if (root.bulkLoading)
+                root.nextBulkPage();
+        }
+    }
+
+    // 单页超时兜底：正常路径不会走到这里
+    Timer {
+        id: bulkWatchdog
+        interval: 15000
+        repeat: false
+        onTriggered: {
+            if (root.bulkLoading) {
+                Options.warned("加载超时，已加入已获取的歌曲", 0);
+                root.finishBulk();
+            }
+        }
+    }
+
     Connections {
         target: Options
         enabled: root.visible
@@ -351,12 +505,8 @@ Item {
                 buttonColor: Theme.themeColor
                 textColor: Theme.fullColor
                 iconColor: Theme.fullColor
-                onClicked: {
-                    const song = MusicApi.playlistSong.get(0);
-                    if (!song || !song.hash)
-                        return;   // 曲目还没加载出来：别拿 undefined 去请求
-                    MusicApi.playSong(song)
-                }
+                tipText: "播放整个歌单（全部进播放列表）"
+                onClicked: root.queueWholePlaylist(true)
             }
             SButton {
                 width: 36
@@ -364,27 +514,8 @@ Item {
                 radius: Style.labelRadius
                 iconCharacter: "\uf095"
                 buttonColor: Theme.sideColor
-                tipText: "全部加入播放列表"
-                onClicked: {
-                    const total = MusicApi.playlistSong.count
-                    if (total === 0) {
-                        Options.warned("还没有加载歌曲", 0)
-                        return
-                    }
-                    const rows = []
-                    for (let i = 0; i < total; i++) {
-                        const item = MusicApi.playlistSong.get(i)
-                        if (!item || !item.hash)
-                            continue
-                        rows.push({ name: item.title, path: item.hash,
-                                    artist: item.artist, source: item.source || root.songSource })
-                    }
-                    const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0
-                    if (added === 0)
-                        Options.warned("这些歌曲都已在播放列表中", 0)
-                    else
-                        Options.warned("已加入播放列表 " + added + " 首", 1)
-                }
+                tipText: "整个歌单加入播放列表"
+                onClicked: root.queueWholePlaylist(false)
             }
             SButton {
                 id: favoriteButton

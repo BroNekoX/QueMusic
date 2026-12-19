@@ -310,7 +310,7 @@ QScrollView {
                     Text {
                         anchors.right: parent.right
                         height: 36
-                        text: "Qt-" + "6.10.3" + "(Community)"
+                        text: "Qt-" + App.qtVersion + "(Community)"
                         color: Theme.textColor
                         font.pixelSize: 14
                         verticalAlignment: Text.AlignVCenter

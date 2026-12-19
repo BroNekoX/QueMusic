@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
 //
-// 频谱订阅协议：音频回调线程只持句柄，不直接引用订阅者 QObject
+// 频谱订阅协议：音频渲染线程只持句柄，不直接引用订阅者 QObject
 // （destroyed 在析构过程中发出，挡不住竞争）。
 #pragma once
 
@@ -9,7 +9,7 @@
 #include <memory>
 #include <thread>
 
-// 频谱数据接收方：pushSamples 由音频回调线程调用，实现方需保证无阻塞
+// 频谱数据接收方：pushSamples 由音频渲染线程调用，实现方需保证无阻塞
 class AudioSpectrumSink
 {
 public:

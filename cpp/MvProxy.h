@@ -30,6 +30,7 @@ private:
         QString referer;
     };
 
+    bool ensureListening();
     void handleNewConnection();
     void handleRequest(QTcpSocket *socket, const QByteArray &request);
     static void sendSimple(QTcpSocket *socket, const QByteArray &status, const QByteArray &body);

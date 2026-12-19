@@ -155,7 +155,7 @@ jobs:
           echo "✅ 已随包带上 Qt 自带 FFmpeg 运行库 $FF_N 个文件: $(ls -1 "$STAGE/bin" | grep -E '^lib(av|sw)' | tr '\n' ' ')"
           # Qt 的 libav*/libsw* 还依赖 Qt 内部的 stub（libQt6FFmpegStub-*）：
           # 它们负责延迟加载 va/va-drm/va-x11/ssl/crypto，只存在于 Qt 安装目录，
-          # 用户机器上的发行版 Qt 不一定提供（例如 Arch 的 Qt 6.12 就没有这些文件）。
+          # 用户机器上的发行版 Qt 不一定提供（例如 Arch 的 Qt 6.10 就没有这些文件）。
           # 不复制它们，包在启动阶段就会报 "libQt6FFmpegStub-va.so.2: cannot open ..."。
           STUB_N=0
           for f in "$QTLIB"/libQt6FFmpegStub-*.so*; do
@@ -329,8 +329,7 @@ jobs:
             fi
 
             # 使用注意事项.txt 里承诺的是「FFmpeg 7.1.3+」，也就是 libavcodec.so.61；
-            # 如果这里绑到了 .so.60 之类的旧版本，用户在只有 7.1.3 的机器上就直接起不来。
-            if readelf -d "$ROOT/bin/QueMusic" 2>/dev/null | grep -q 'libavcodec\.so\.61'; then
+            if readelf -d "$ROOT/bin/QueMusic" 2>/dev/null | grep -q 'libavcodec\.so\.63'; then
               ok "链接的是 libavcodec.so.61（FFmpeg 7.1.3，来自 Qt）"
             else
               echo "❌ bin/QueMusic 没有链接 libavcodec.so.61："

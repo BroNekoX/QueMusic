@@ -4,7 +4,12 @@
 #include "QueueModel.h"
 
 #include "DbService.h"
+#include "daemon/ProcessMode.h"
+#include "ipc/IpcClient.h"
+#include "ipc/IpcProtocol.h"
+#include "proxy/QueueModelRemote.h"
 
+#include <QCborValue>
 #include <QDebug>
 #include <QPointer>
 #include <QSet>
@@ -64,7 +69,8 @@ bool readPlaylist(QSqlDatabase &db, int id, QString &name, QVector<QueueTrack> &
 SavedPlaylistsModel::SavedPlaylistsModel(QObject *parent)
     : QAbstractListModel(parent)
 {
-    reload();
+    if (!isUiClient())
+        reload();
 }
 
 int SavedPlaylistsModel::rowCount(const QModelIndex &parent) const
@@ -98,6 +104,9 @@ QHash<int, QByteArray> SavedPlaylistsModel::roleNames() const
 
 void SavedPlaylistsModel::reload()
 {
+    if (isUiClient())
+        return;
+
     const quint64 generation = m_generation.fetch_add(1) + 1;
     QPointer<SavedPlaylistsModel> self(this);
     DbService::instance()->submit([self, generation](QSqlDatabase &db) {
@@ -131,6 +140,68 @@ void SavedPlaylistsModel::applyRows(quint64 generation, const QVector<Item> &row
 {
     if (generation != m_generation.load())
         return;
+    const int previousCount = int(m_items.size());
+    beginResetModel();
+    m_items = rows;
+    endResetModel();
+    if (previousCount != int(rows.size()))
+        emit countChanged();
+    emit loaded();
+}
+
+QCborMap SavedPlaylistsModel::itemToCbor(const Item &item)
+{
+    return {
+        {QStringLiteral("id"), item.id},
+        {QStringLiteral("name"), item.name},
+        {QStringLiteral("songCount"), item.songCount},
+        {QStringLiteral("createdAt"), item.createdAt.isValid() ? item.createdAt.toMSecsSinceEpoch() : qint64(0)}
+    };
+}
+
+SavedPlaylistsModel::Item SavedPlaylistsModel::itemFromCbor(const QCborMap &map)
+{
+    Item item;
+    item.id = int(map.value(QStringLiteral("id")).toInteger(-1));
+    item.name = map.value(QStringLiteral("name")).toString();
+    item.songCount = int(map.value(QStringLiteral("songCount")).toInteger(0));
+    const QCborValue createdVal = map.value(QStringLiteral("createdAt"));
+    if (createdVal.isInteger()) {
+        const qint64 ms = createdVal.toInteger(0);
+        if (ms > 0)
+            item.createdAt = QDateTime::fromMSecsSinceEpoch(ms);
+    } else if (createdVal.isString()) {
+        item.createdAt = QDateTime::fromString(createdVal.toString(), Qt::ISODate);
+    }
+    return item;
+}
+
+QCborArray SavedPlaylistsModel::toCborArray() const
+{
+    QCborArray array;
+    for (const Item &item : m_items)
+        array.append(itemToCbor(item));
+    return array;
+}
+
+QVector<SavedPlaylistsModel::Item> SavedPlaylistsModel::fromCborArray(const QCborArray &array)
+{
+    QVector<Item> rows;
+    rows.reserve(array.size());
+    for (const QCborValue &value : array) {
+        if (value.isMap())
+            rows.append(itemFromCbor(value.toMap()));
+    }
+    return rows;
+}
+
+void SavedPlaylistsModel::applyRemoteRows(const QVector<Item> &rows)
+{
+    m_generation.fetch_add(1);
+    if (m_items == rows) {
+        emit loaded();
+        return;
+    }
     const int previousCount = int(m_items.size());
     beginResetModel();
     m_items = rows;
@@ -189,6 +260,13 @@ void PlaylistPreviewModel::load(int playlistId)
         emit countChanged();
     }
 
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::QueuePreviewPlaylist, {
+            {QStringLiteral("id"), playlistId}
+        });
+        return;
+    }
+
     QPointer<PlaylistPreviewModel> self(this);
     DbService::instance()->submit([self, generation, playlistId](QSqlDatabase &db) {
         QString name;
@@ -230,11 +308,42 @@ void PlaylistPreviewModel::applySongs(quint64 generation, int playlistId,
     emit loaded();
 }
 
+QCborMap PlaylistPreviewModel::buildSnapshot() const
+{
+    QCborArray songs;
+    for (const QueueTrack &track : m_songs)
+        songs.append(QueueModel::itemToCbor(track));
+    return {
+        {QStringLiteral("playlistId"), m_playlistId},
+        {QStringLiteral("name"), m_name},
+        {QStringLiteral("songs"), songs}
+    };
+}
+
+void PlaylistPreviewModel::applyRemoteSongs(int playlistId, const QString &name,
+                                            const QVector<QueueTrack> &songs)
+{
+    m_generation.fetch_add(1);
+    const int previousCount = int(m_songs.size());
+    if (m_songs != songs) {
+        beginResetModel();
+        m_songs = songs;
+        endResetModel();
+    }
+    m_name = name;
+    m_playlistId = playlistId;
+    if (previousCount != int(m_songs.size()))
+        emit countChanged();
+    emit loaded();
+}
+
 QueueModel::QueueModel(QObject *parent)
     : QAbstractListModel(parent)
     , m_savedPlaylists(new SavedPlaylistsModel(this))
     , m_preview(new PlaylistPreviewModel(this))
 {
+    if (isUiClient())
+        m_remote = new QueueModelRemote(this, this);
 }
 
 int QueueModel::rowCount(const QModelIndex &parent) const
@@ -285,14 +394,21 @@ void QueueModel::append(const QVariantMap &item)
 
 void QueueModel::appendTrack(const QueueTrack &track)
 {
-    const int index = int(m_items.size());
-    beginInsertRows(QModelIndex(), index, index);
-    m_items.append(track);
-    endInsertRows();
-    if (!track.path.isEmpty() && !m_indexOfPath.contains(track.path))
-        m_indexOfPath.insert(track.path, index);
-    emit countChanged();
-    emit contentsChanged();
+    applyRemoteAppend(track);
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->noteOptimisticAppend(track.path);
+        IpcClient::instance()->notify(IpcMethod::QueueAppend, {
+            {QStringLiteral("item"), itemToCbor(track)}
+        });
+    }
+}
+
+void QueueModel::applyOptimisticAppend(const QueueTrack &track)
+{
+    applyRemoteAppend(track);
+    if (isUiClient() && m_remote)
+        m_remote->noteOptimisticAppend(track.path);
 }
 
 int QueueModel::appendBatch(const QVariantList &items, bool skipExisting)
@@ -332,6 +448,18 @@ int QueueModel::appendTracks(const QVector<QueueTrack> &source, bool skipExistin
     appendIndex(first);
     emit countChanged();
     emit contentsChanged();
+
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->noteOptimisticAppendBatch(int(tracks.size()), tracks.first().path, tracks.last().path);
+        QCborArray items;
+        for (const QueueTrack &track : tracks)
+            items.append(itemToCbor(track));
+        IpcClient::instance()->notify(IpcMethod::QueueAppendBatch, {
+            {QStringLiteral("items"), items},
+            {QStringLiteral("skipExisting"), skipExisting}
+        });
+    }
     return int(tracks.size());
 }
 
@@ -342,17 +470,26 @@ void QueueModel::insert(int index, const QVariantMap &item)
 
 void QueueModel::insertTrack(int index, const QueueTrack &track)
 {
-    index = qBound(0, index, int(m_items.size()));
-    beginInsertRows(QModelIndex(), index, index);
-    m_items.insert(index, track);
-    endInsertRows();
-    reindexFrom(index);
-    if (m_playListIndex >= 0 && index <= m_playListIndex) {
-        ++m_playListIndex;
-        emit playListIndexChanged();
+    const int target = qBound(0, index, int(m_items.size()));
+    const int appendedIdx = int(m_items.size());
+    applyRemoteInsert(target, track);
+
+    if (isUiClient()) {
+        if (m_remote) {
+            m_remote->noteOptimisticAppend(track.path);
+            if (target < appendedIdx)
+                m_remote->noteOptimisticMove(appendedIdx, target);
+        }
+        IpcClient::instance()->notify(IpcMethod::QueueAppend, {
+            {QStringLiteral("item"), itemToCbor(track)}
+        });
+        if (target < appendedIdx) {
+            IpcClient::instance()->notify(IpcMethod::QueueMoveTo, {
+                {QStringLiteral("from"), appendedIdx},
+                {QStringLiteral("to"), target}
+            });
+        }
     }
-    emit countChanged();
-    emit contentsChanged();
 }
 
 void QueueModel::moveTo(int from, int to)
@@ -363,25 +500,15 @@ void QueueModel::moveTo(int from, int to)
     const int dest = qBound(0, to > from ? to - 1 : to, last);
     if (dest == from)
         return;
-    if (!beginMoveRows(QModelIndex(), from, from, QModelIndex(), dest > from ? dest + 1 : dest))
-        return;
-    m_items.move(from, dest);
-    endMoveRows();
-    rebuildIndex();
-    emit contentsChanged();
+    applyRemoteMoveTo(from, to);
 
-    if (m_playListIndex >= 0) {
-        int moved = m_playListIndex;
-        if (moved == from)
-            moved = dest;
-        else if (from < moved && dest >= moved)
-            moved -= 1;
-        else if (from > moved && dest <= moved)
-            moved += 1;
-        if (moved != m_playListIndex) {
-            m_playListIndex = moved;
-            emit playListIndexChanged();
-        }
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->noteOptimisticMove(from, to);
+        IpcClient::instance()->notify(IpcMethod::QueueMoveTo, {
+            {QStringLiteral("from"), from},
+            {QStringLiteral("to"), to}
+        });
     }
 }
 
@@ -390,42 +517,29 @@ void QueueModel::remove(int index, int count)
     if (index < 0 || count <= 0 || index >= m_items.size())
         return;
     count = qMin(count, int(m_items.size()) - index);
-    beginRemoveRows(QModelIndex(), index, index + count - 1);
-    m_items.remove(index, count);
-    endRemoveRows();
-    rebuildIndex();
+    applyRemoteRemove(index, count);
 
-    int nextIndex = m_playListIndex;
-    if (nextIndex >= 0) {
-        if (nextIndex >= index + count)
-            nextIndex -= count;
-        else if (nextIndex >= index)
-            nextIndex = -1;
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->noteOptimisticRemove(index, count);
+        IpcClient::instance()->notify(IpcMethod::QueueRemove, {
+            {QStringLiteral("index"), index},
+            {QStringLiteral("count"), count}
+        });
     }
-    if (m_items.isEmpty())
-        nextIndex = -1;
-    if (nextIndex != m_playListIndex) {
-        m_playListIndex = nextIndex;
-        emit playListIndexChanged();
-    }
-    emit countChanged();
-    emit contentsChanged();
 }
 
 void QueueModel::clear()
 {
     if (m_items.isEmpty())
         return;
-    beginResetModel();
-    m_items.clear();
-    m_indexOfPath.clear();
-    endResetModel();
-    if (m_playListIndex != -1) {
-        m_playListIndex = -1;
-        emit playListIndexChanged();
+    applyRemoteClear();
+
+    if (isUiClient()) {
+        if (m_remote)
+            m_remote->noteOptimisticClear();
+        IpcClient::instance()->notify(IpcMethod::QueueClear);
     }
-    emit countChanged();
-    emit contentsChanged();
 }
 
 int QueueModel::indexOfPath(const QString &path) const
@@ -480,6 +594,207 @@ void QueueModel::setPlayListIndex(int index)
         return;
     m_playListIndex = clamped;
     emit playListIndexChanged();
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::QueueSetPlayListIndex, {
+            {QStringLiteral("index"), clamped}
+        });
+    }
+}
+
+QCborMap QueueModel::itemToCbor(const QueueTrack &track)
+{
+    return {
+        {QStringLiteral("name"), track.name},
+        {QStringLiteral("path"), track.path},
+        {QStringLiteral("songer"), track.artist},
+        {QStringLiteral("source"), track.source}
+    };
+}
+
+QueueTrack QueueModel::itemFromCbor(const QCborMap &map)
+{
+    QueueTrack track;
+    track.name = map.value(QStringLiteral("name")).toString();
+    track.path = map.value(QStringLiteral("path")).toString();
+    track.artist = map.value(QStringLiteral("songer")).toString();
+    track.source = int(map.value(QStringLiteral("source")).toInteger(-1));
+    return track;
+}
+
+QCborMap QueueModel::buildSnapshot() const
+{
+    QCborArray items;
+    for (const QueueTrack &track : m_items)
+        items.append(itemToCbor(track));
+    QCborMap snapshot{
+        {QStringLiteral("items"), items},
+        {QStringLiteral("playListIndex"), m_playListIndex}
+    };
+    if (m_savedPlaylists)
+        snapshot.insert(QStringLiteral("savedPlaylists"), m_savedPlaylists->toCborArray());
+    if (m_preview && m_preview->playlistId() > 0)
+        snapshot.insert(QStringLiteral("preview"), m_preview->buildSnapshot());
+    return snapshot;
+}
+
+void QueueModel::applyRemoteReset(const QVector<QueueTrack> &tracks, int playListIndex,
+                                  bool hasPlayListIndex)
+{
+    if (m_items != tracks) {
+        const int prevCount = int(m_items.size());
+        beginResetModel();
+        m_items = tracks;
+        rebuildIndex();
+        endResetModel();
+        if (prevCount != int(m_items.size()))
+            emit countChanged();
+        emit contentsChanged();
+    }
+    if (hasPlayListIndex) {
+        applyRemotePlayListIndex(playListIndex);
+    } else if (m_playListIndex >= int(m_items.size())) {
+        applyRemotePlayListIndex(m_items.isEmpty() ? -1 : int(m_items.size()) - 1);
+    }
+}
+
+void QueueModel::applyRemoteAppend(const QueueTrack &track)
+{
+    const int index = int(m_items.size());
+    beginInsertRows(QModelIndex(), index, index);
+    m_items.append(track);
+    endInsertRows();
+    if (!track.path.isEmpty() && !m_indexOfPath.contains(track.path))
+        m_indexOfPath.insert(track.path, index);
+    emit countChanged();
+    emit contentsChanged();
+}
+
+void QueueModel::applyRemoteAppendBatch(const QVector<QueueTrack> &source, bool skipExisting)
+{
+    if (source.isEmpty())
+        return;
+
+    QVector<QueueTrack> tracks;
+    tracks.reserve(source.size());
+    QSet<QString> seen;
+    for (const QueueTrack &track : source) {
+        if (track.path.isEmpty())
+            continue;
+        if (skipExisting) {
+            if (m_indexOfPath.contains(track.path) || seen.contains(track.path))
+                continue;
+            seen.insert(track.path);
+        }
+        tracks.append(track);
+    }
+    if (tracks.isEmpty())
+        return;
+
+    const int first = int(m_items.size());
+    beginInsertRows(QModelIndex(), first, first + int(tracks.size()) - 1);
+    m_items += tracks;
+    endInsertRows();
+    appendIndex(first);
+    emit countChanged();
+    emit contentsChanged();
+}
+
+void QueueModel::applyRemoteInsert(int index, const QueueTrack &track)
+{
+    index = qBound(0, index, int(m_items.size()));
+    beginInsertRows(QModelIndex(), index, index);
+    m_items.insert(index, track);
+    endInsertRows();
+    reindexFrom(index);
+    if (m_playListIndex >= 0 && index <= m_playListIndex) {
+        ++m_playListIndex;
+        emit playListIndexChanged();
+    }
+    emit countChanged();
+    emit contentsChanged();
+}
+
+void QueueModel::applyRemoteMoveTo(int from, int to)
+{
+    if (from < 0 || from >= m_items.size())
+        return;
+    const int last = int(m_items.size()) - 1;
+    const int dest = qBound(0, to > from ? to - 1 : to, last);
+    if (dest == from)
+        return;
+    if (!beginMoveRows(QModelIndex(), from, from, QModelIndex(), dest > from ? dest + 1 : dest))
+        return;
+    m_items.move(from, dest);
+    endMoveRows();
+    rebuildIndex();
+    emit contentsChanged();
+
+    if (m_playListIndex >= 0) {
+        int moved = m_playListIndex;
+        if (moved == from)
+            moved = dest;
+        else if (from < moved && dest >= moved)
+            moved -= 1;
+        else if (from > moved && dest <= moved)
+            moved += 1;
+        if (moved != m_playListIndex) {
+            m_playListIndex = moved;
+            emit playListIndexChanged();
+        }
+    }
+}
+
+void QueueModel::applyRemoteRemove(int index, int count)
+{
+    if (index < 0 || count <= 0 || index >= m_items.size())
+        return;
+    count = qMin(count, int(m_items.size()) - index);
+    beginRemoveRows(QModelIndex(), index, index + count - 1);
+    m_items.remove(index, count);
+    endRemoveRows();
+    rebuildIndex();
+
+    int nextIndex = m_playListIndex;
+    if (nextIndex >= 0) {
+        if (nextIndex >= index + count)
+            nextIndex -= count;
+        else if (nextIndex >= index)
+            nextIndex = -1;
+    }
+    if (m_items.isEmpty())
+        nextIndex = -1;
+    if (nextIndex != m_playListIndex) {
+        m_playListIndex = nextIndex;
+        emit playListIndexChanged();
+    }
+    emit countChanged();
+    emit contentsChanged();
+}
+
+void QueueModel::applyRemoteClear()
+{
+    if (m_items.isEmpty())
+        return;
+    beginResetModel();
+    m_items.clear();
+    m_indexOfPath.clear();
+    endResetModel();
+    if (m_playListIndex != -1) {
+        m_playListIndex = -1;
+        emit playListIndexChanged();
+    }
+    emit countChanged();
+    emit contentsChanged();
+}
+
+void QueueModel::applyRemotePlayListIndex(int index)
+{
+    const int size = int(m_items.size());
+    const int clamped = size == 0 ? -1 : qBound(-1, index, size - 1);
+    if (m_playListIndex == clamped)
+        return;
+    m_playListIndex = clamped;
+    emit playListIndexChanged();
 }
 
 void QueueModel::savePlaylist(const QString &name)
@@ -491,6 +806,13 @@ void QueueModel::savePlaylist(const QString &name)
     }
     if (m_items.isEmpty()) {
         emit playlistError(QStringLiteral("当前播放列表为空"));
+        return;
+    }
+
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::QueueSavePlaylist, {
+            {QStringLiteral("name"), trimmed}
+        });
         return;
     }
 
@@ -575,6 +897,13 @@ void QueueModel::loadPlaylist(int id)
         return;
     }
 
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::QueueLoadPlaylist, {
+            {QStringLiteral("id"), id}
+        });
+        return;
+    }
+
     QPointer<QueueModel> self(this);
     DbService::instance()->submit([self, id](QSqlDatabase &db) {
         QString error;
@@ -614,6 +943,14 @@ void QueueModel::renamePlaylist(int id, const QString &name)
         return;
     }
 
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::QueueRenamePlaylist, {
+            {QStringLiteral("id"), id},
+            {QStringLiteral("name"), trimmed}
+        });
+        return;
+    }
+
     QPointer<QueueModel> self(this);
     DbService::instance()->submit([self, id, trimmed](QSqlDatabase &db) {
         QString error;
@@ -645,6 +982,13 @@ void QueueModel::renamePlaylist(int id, const QString &name)
 
 void QueueModel::deletePlaylist(int id)
 {
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::QueueDeletePlaylist, {
+            {QStringLiteral("id"), id}
+        });
+        return;
+    }
+
     QPointer<QueueModel> self(this);
     DbService::instance()->submit([self, id](QSqlDatabase &db) {
         QString error;

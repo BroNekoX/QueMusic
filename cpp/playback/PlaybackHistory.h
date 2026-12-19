@@ -4,11 +4,14 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QCborMap>
 #include <QDateTime>
 #include <QString>
 #include <QVariantMap>
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
+
+class PlaybackHistoryRemote;
 
 struct HistoryEntry {
     QString title;
@@ -18,6 +21,8 @@ struct HistoryEntry {
     int source = -1;
     int duration = 0;
     qint64 time = 0;
+
+    bool operator==(const HistoryEntry &other) const = default;
 };
 
 class PlaybackHistory : public QAbstractListModel
@@ -57,6 +62,16 @@ public:
             trim();
     }
 
+    // 序列化与远程镜像同步接口（供 Daemon RPC 与 UiClient Proxy 使用）
+    static QCborMap entryToCbor(const HistoryEntry &entry);
+    static HistoryEntry entryFromCbor(const QCborMap &map);
+    QCborMap buildSnapshot() const;
+
+    void applyRemoteReset(const QVector<HistoryEntry> &entries, int limit = -1);
+    void applyRemoteAdd(const HistoryEntry &entry);
+    void applyRemoteRemove(int index, int count = 1);
+    void applyRemoteClear();
+
 signals:
     void countChanged();
 
@@ -65,4 +80,5 @@ private:
 
     QVector<HistoryEntry> m_entries;
     int m_limit = 200;
+    PlaybackHistoryRemote *m_remote = nullptr;
 };

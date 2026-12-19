@@ -9,13 +9,21 @@
 #include "LyricTimeline.h"
 #include "MusicSource.h"
 #include "OnlineListModel.h"
+#include "PlaybackCursor.h"
 #include "QualityHashCache.h"
+#include "audio/FfmpegDecoder.h"
 
 #include <QByteArray>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QMetaObject>
 #include <QModelIndex>
 #include <QSet>
+#include <QTemporaryFile>
+#include <QtEndian>
+
+#include <cmath>
+#include <vector>
 
 namespace {
 
@@ -264,6 +272,170 @@ void checkLyrics(Report &report)
     report.check(LyricTimeline::indexAt(times, 999) == 2, "lyric last");
 }
 
+QVector<QueueTrack> cursorTracks(int count)
+{
+    QVector<QueueTrack> tracks;
+    tracks.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        QueueTrack track;
+        track.name = QStringLiteral("t%1").arg(i);
+        track.path = QStringLiteral("/tmp/selfcheck/%1.flac").arg(i);
+        tracks.append(track);
+    }
+    return tracks;
+}
+
+void checkFfmpegDecoder(Report &report)
+{
+    constexpr int inputRate = 8000;
+    constexpr int inputSamples = inputRate; // 1 秒
+    QByteArray pcm(inputSamples * 2, '\0');
+    for (int i = 0; i < inputSamples; ++i) {
+        const qint16 sample = qint16(qRound(12000.0 * qSin(2.0 * 3.141592653589793 * 440.0 * i / inputRate)));
+        qToLittleEndian(sample, pcm.data() + i * 2);
+    }
+    QByteArray wav("RIFF");
+    auto put32 = [&wav](quint32 v) {
+        char b[4];
+        qToLittleEndian(v, b);
+        wav.append(b, 4);
+    };
+    auto put16 = [&wav](quint16 v) {
+        char b[2];
+        qToLittleEndian(v, b);
+        wav.append(b, 2);
+    };
+    put32(36u + quint32(pcm.size()));
+    wav.append("WAVEfmt ");
+    put32(16);
+    put16(1);            // PCM
+    put16(1);            // mono
+    put32(inputRate);
+    put32(inputRate * 2); // byte rate
+    put16(2);            // block align
+    put16(16);           // bits per sample
+    wav.append("data");
+    put32(quint32(pcm.size()));
+    wav.append(pcm);
+
+    QTemporaryFile file(QDir::tempPath() + QStringLiteral("/quemusic-selfcheck-XXXXXX.wav"));
+    if (!file.open()) {
+        report.check(false, "ffmpeg decoder: temp file", file.errorString());
+        return;
+    }
+    file.write(wav);
+    file.flush();
+
+    FfmpegDecoder decoder;
+    QString error;
+    const bool opened = decoder.open(file.fileName(), &error);
+    report.check(opened, "ffmpeg decoder open", error);
+    if (!opened)
+        return;
+    decoder.setTargetFormat(48000, 2);
+
+    std::vector<float> buffer(1024 * 2);
+    qint64 frames = 0;
+    bool earlyEnd = false;
+    for (int guard = 0; guard < 10000; ++guard) {
+        const int got = decoder.readFrames(buffer.data(), 1024);
+        if (got < 0) {
+            report.check(false, "ffmpeg decoder read", QStringLiteral("returned -1"));
+            return;
+        }
+        if (got == 0)
+            break;
+        frames += got;
+        if (frames < 40000 && decoder.atEnd())
+            earlyEnd = true;
+    }
+    report.check(!earlyEnd, "ffmpeg decoder natural end waits for all frames");
+    report.check(frames > 47000 && frames < 49000,
+                 "ffmpeg decoder duration", QStringLiteral("frames=%1").arg(frames));
+    report.check(decoder.atEnd(), "ffmpeg decoder reports true EOF");
+
+    decoder.seekTo(0);
+    report.check(!decoder.atEnd(), "ffmpeg decoder seek clears EOF");
+    report.check(decoder.readFrames(buffer.data(), 1024) > 0, "ffmpeg decoder read after seek");
+}
+
+void checkPlaybackCursor(Report &report)
+{
+    // 列表模式：上一首/下一首按队列下标走
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(5));
+        cursor.setCycle(PlaybackCursor::List);
+        cursor.setIndex(0);
+        report.check(cursor.takeManual(false) == 1, "cursor list next");
+        report.check(cursor.takePrevious() == 0, "cursor list previous");
+    }
+
+    // 随机模式：手动「下一首」也要换一首，不能原地不动
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(20));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(7);
+        for (int i = 0; i < 8; ++i) {
+            const int before = cursor.index();
+            const int next = cursor.takeManual(true);
+            report.check(next >= 0 && next < 20 && next != before,
+                         "cursor shuffle manual next", QString::number(i));
+        }
+    }
+
+    // 随机模式：连续切歌后「上一首」按实际播放顺序回退
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(30));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(3);
+        QVector<int> played;
+        played.append(3);
+        for (int i = 0; i < 4; ++i)
+            played.append(cursor.takeManual(true));
+        report.check(cursor.takePrevious() == played.at(3), "cursor shuffle previous 1");
+        report.check(cursor.takePrevious() == played.at(2), "cursor shuffle previous 2");
+        report.check(cursor.takePrevious() == played.at(1), "cursor shuffle previous 3");
+    }
+
+    // 随机模式：上一首不能退到队列里的前一个下标
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(30));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(10);
+        cursor.takeManual(true);
+        report.check(cursor.takePrevious() == 10, "cursor shuffle previous returns played track");
+    }
+
+    // 播放顺序最多保留 100 条，用完之后退回队列下标
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(200));
+        cursor.setCycle(PlaybackCursor::Shuffle);
+        cursor.setIndex(0);
+        for (int i = 0; i < 150; ++i)
+            cursor.takeManual(true);
+        for (int i = 0; i < PlaybackCursor::kMaxPlayed; ++i)
+            cursor.takePrevious();
+        const int before = cursor.index();
+        const int expected = before > 0 ? before - 1 : 199;
+        report.check(cursor.takePrevious() == expected,
+                     "cursor played history capped at 100");
+    }
+
+    // 单曲循环：上一首仍按队列下标走
+    {
+        PlaybackCursor cursor;
+        cursor.setTracks(cursorTracks(5));
+        cursor.setCycle(PlaybackCursor::One);
+        cursor.setIndex(3);
+        report.check(cursor.takePrevious() == 2, "cursor repeat-one previous");
+    }
+}
+
 } // namespace
 
 QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
@@ -278,6 +450,8 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkRouter(context, report);
     checkDispatch(report);
     checkLyrics(report);
+    checkFfmpegDecoder(report);
+    checkPlaybackCursor(report);
 
     if (context.qualityCache) {
         const QString probe = "__quemusic_selfcheck__";

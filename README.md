@@ -9,7 +9,7 @@
   <img alt="Qt" src="https://img.shields.io/badge/Qt-6.10.3-41CD52?style=flat-square">
   <img alt="Language" src="https://img.shields.io/badge/Language-C%2B%2B20%20%7C%20QML-orange?style=flat-square">
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square">
-  <img alt="Version" src="https://img.shields.io/badge/Version-0.8.1-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/Version-0.9.2-informational?style=flat-square">
   <img alt="Stars" src="https://img.shields.io/github/stars/BroNekoX/QueMusic?style=flat-square">
   <img alt="Release" src="https://img.shields.io/github/v/release/BroNekoX/QueMusic?style=flat-square">
   <img alt="CI" src="https://github.com/BroNekoX/QueMusic/actions/workflows/ci.yml/badge.svg">
@@ -99,11 +99,12 @@ QueMusic 基于SqueUI组件库，SqueUI拥有极致精简的框架，强大的�
 
 音频引擎是 QueMusic 自己握着整条链路的那一层，不依赖系统播放器：
 
-> **FFmpeg 解码线程 → 无锁环形缓冲 → 音频回调线程（DSP + 设备输出）**
+> **FFmpeg 解码线程 → 无锁环形缓冲 → 音频输出线程（DSP + 设备输出）**
 
 - **解码层** — `FfmpegDecoder` 基于 libavformat / libavcodec。解码器固定单线程，避免 FFmpeg 按 CPU 核数额外创建线程上下文与私有缓冲（音频解码并不需要帧级并行）。
-- **缓冲层** — `AudioRing` 在解码线程与音频回调线程之间做无锁环形缓冲，两级之间不需要互斥锁，也不靠拷贝等待。
-- **输出层** — `QAudioSink` 配合自定义 `QIODevice` 驱动设备输出；缓冲时长（`bufferMs`）、输出采样率与输出设备都可在播放中热切换。
+- **缓冲层** — `AudioRing` 在解码线程与音频输出线程之间做无锁环形缓冲，两级之间不需要互斥锁，也不靠拷贝等待。
+- **输出层** — `QAudioSink` 拉模式：独立输出线程上的 `EngineIoDevice` 按设备需要调用 `render()`，应用侧缓冲 10–100 ms 可调；输出采样率与输出设备都可在播放中热切换。该路径兼容 Qt 6.10.3 与 Qt 随包的 FFmpeg 7.1.3。
+- **多进程** — 默认由常驻 daemon 持有解码/输出，UI 进程通过 IPC 镜像状态并发送控制；音频线程与 UI 线程分开，关窗到托盘仍可继续播放。
 - **DSP 全在音频线程内完成**，与 GUI 调度完全解耦：
   - 多段参数均衡器（`AudioDsp`）：增益、Q 值、前置增益、自动余量（auto headroom）
   - 变速（`TimeStretch`）与变调（`PitchShifter`）互相独立：0.25×–4× 倍速可单独开音调补偿，也可单独移调 ±12 半音
@@ -290,4 +291,4 @@ QueMusic 官方版本始终保持开源与永久免费，没有任何 Pro、Ultr
 
 ---
 
-<sub>最后更新：2026-11-26 · v0.8.1</sub>
+<sub>最后更新：2026-12-09 · v0.9.2</sub>

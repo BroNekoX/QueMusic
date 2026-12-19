@@ -68,6 +68,7 @@ private:
     QVariantList m_active;
     QVariantList m_lyrics;
     QHash<QString, QVariantMap> m_byId;
+    QHash<QString, bool> m_enabledOverrides;
     QStringList m_enabled;
     QString m_lyricsId;
     QString m_lyricsSource;

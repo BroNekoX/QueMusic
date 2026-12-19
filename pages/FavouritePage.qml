@@ -97,37 +97,50 @@ Item {
             }
         }
 
-        // 右侧操作区
-        Row {
-            x: parent.width - width
+        // 右侧操作区：按“标签页 + 选择态”拆成互斥分组，各自锚定右上角。
+        // 不能把所有按钮塞进同一个 Row：Row 不会因为子项显隐而重新排布，
+        // 切标签/进选择态时按钮会叠在一起。每个分组内部按钮始终可见，布局稳定。
+        QButton {
+            visible: favouriteChildPage.lastIndex === 0
+            anchors.right: parent.right
             y: 13
             z: 2
-            spacing: 8
-            QButton {
-                visible: favouriteChildPage.lastIndex === 0
-                height: 38
-                text: "新建收藏夹"
-                iconCharacter: "\uf0f8"
-                buttonColor: Theme.primaryColor
-                QAlertDialog {
-                    id: newFavDialog
-                    title: "新建收藏夹"
-                    message: "为收藏夹设定一个名称："
-                    isInput: true
-                    onConfirm: {
-                        if (input !== "") {
-                            FavoriteFolders.addFolder(input)
-                            Options.warned("已新建收藏夹", 1)
-                        } else {
-                            Options.warned("请输入名称", 0)
-                        }
+            height: 38
+            text: "新建收藏夹"
+            iconCharacter: "\uf0f8"
+            buttonColor: Theme.primaryColor
+            QAlertDialog {
+                id: newFavDialog
+                title: "新建收藏夹"
+                message: "为收藏夹设定一个名称："
+                isInput: true
+                onConfirm: {
+                    if (input !== "") {
+                        FavoriteFolders.addFolder(input)
+                        Options.warned("已新建收藏夹", 1)
+                    } else {
+                        Options.warned("请输入名称", 0)
                     }
                 }
-                onClicked: newFavDialog.open()
             }
+            onClicked: newFavDialog.open()
+        }
+
+        // 歌单页·普通态：排序 + 选择
+        Row {
+            anchors.right: parent.right
+            y: 13
+            z: 2
+            height: 38
+            spacing: 8
+            visible: favouriteChildPage.lastIndex === 1 && favouritePage.setMode !== 2
+            opacity: visible ? 1 : 0
+            scale: visible ? 1 : 0.9
+            transformOrigin: Item.Right
+            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
             QButton {
                 id: sortBtn
-                visible: favouriteChildPage.lastIndex === 1
                 height: 38
                 text: "排序"
                 iconCharacter: "\uf10b"
@@ -147,31 +160,76 @@ Item {
                 }
             }
             QButton {
-                visible: favouriteChildPage.lastIndex === 3
                 height: 38
-                text: "清空历史"
-                iconCharacter: "\uf08e"
-                onClicked: Options.dialog.openSimpleDialog("清空", "将清空全部播放历史，是否继续？",
-                    function() {
-                        Playback.clearHistory()
-                        Options.warned("已清空播放历史", 1)
-                    })
+                radius: 19
+                borderWidth: 1
+                text: "选择"
+                iconCharacter: "\uf09f"
+                buttonColor: Theme.primaryColor
+                onClicked: favouritePage.setMode = 2
+            }
+        }
+
+        // 歌单页·选择态：已选择 + 全选（占住排序的位置）+ 取消选择
+        Row {
+            anchors.right: parent.right
+            y: 13
+            z: 2
+            height: 38
+            spacing: 8
+            visible: favouriteChildPage.lastIndex === 1 && favouritePage.setMode === 2
+            opacity: visible ? 1 : 0
+            scale: visible ? 1 : 0.9
+            transformOrigin: Item.Right
+            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            Text {
+                height: 38
+                text: "已选择:" + favouritePage.chooseIndex.length + "项"
+                color: Theme.textColor
+                font.pixelSize: Style.textmain
+                verticalAlignment: Text.AlignVCenter
             }
             QButton {
-                visible: favouriteChildPage.lastIndex === 1
+                width: listCancelBtn.width
                 height: 38
-                text: favouritePage.setMode === 2 ? "取消选择" : "选择"
+                radius: 19
+                borderWidth: 1
+                text: "全选"
+                buttonColor: favouritePage.isAllChosen() ? Theme.themeColor : Theme.primaryColor
+                textColor: favouritePage.isAllChosen() ? Theme.primaryColor : Theme.fontColor
+                tipText: favouritePage.isAllChosen() ? "取消全选" : "全选"
+                onClicked: favouritePage.toggleAllChoose()
+            }
+            QButton {
+                id: listCancelBtn
+                height: 38
+                radius: 19
+                borderWidth: 1
+                text: "取消选择"
                 iconCharacter: "\uf09f"
-                buttonColor: favouritePage.setMode === 2 ? Theme.containColor : Theme.primaryColor
+                buttonColor: Theme.containColor
                 onClicked: {
-                    if(favouritePage.setMode === 2) {
-                        favouritePage.setMode = 0;
-                        favouritePage.chooseIndex = [];
-                    } else {
-                        favouritePage.setMode = 2;
-                    }
+                    favouritePage.setMode = 0;
+                    favouritePage.chooseIndex = [];
                 }
             }
+        }
+
+        // 历史页：清空历史
+        QButton {
+            visible: favouriteChildPage.lastIndex === 3
+            anchors.right: parent.right
+            y: 13
+            z: 2
+            height: 38
+            text: "清空历史"
+            iconCharacter: "\uf08e"
+            onClicked: Options.dialog.openSimpleDialog("清空", "将清空全部播放历史，是否继续？",
+                function() {
+                    Playback.clearHistory()
+                    Options.warned("已清空播放历史", 1)
+                })
         }
 
         // 歌曲收藏夹列表（与本地音乐「我的文件夹」同款双栏样式）
@@ -311,6 +369,9 @@ Item {
                 clip: true
                 isList: true
                 topMargin: 72
+                // 选择态给底部浮条留出空间，最后一行不会被胶囊挡住
+                bottomMargin: favouritePage.setMode === 2 ? 84 : 24
+                selectMode: favouritePage.setMode === 2
                 selectedIndices: favouritePage.chooseIndex
                 Connections {
                     target: favouritePage
@@ -415,57 +476,31 @@ Item {
             }
         }
 
-        // 歌单选择操作条
-        Rectangle {
+        // 歌单选择操作条：同样按内容收紧，贴右下角悬浮，与歌曲窗口的操作条保持一致
+        QSelectBar {
             id: chooseArea
-            x: -24
-            y: favouriteChildPage.height - 60
-            opacity: visible ? 1 : 0
-            width: favouritePage.width
-            height: 60
-            visible: favouritePage.setMode === 2
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 1.0; color: Theme.sideColor }
-            }
-            Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-            QButton {
-                shadowEnabled: false
-                x: 16
-                y: 12
-                width: 92
-                height: 36
-                radius: 20
-                borderWidth: 1
-                buttonColor: favouritePage.isAllChosen() ? Theme.themeColor : Theme.fullColor
-                textColor: favouritePage.isAllChosen() ? Theme.primaryColor : Theme.fontColor
-                text: "全选"
-                onClicked: favouritePage.toggleAllChoose()
-            }
-            Rectangle {
-                x: 118
-                y: 12
-                width: 92
-                height: 36
-                radius: 20
-                color: "transparent"
-                Text {
-                    anchors.centerIn: parent
-                    text: "已选择:" + favouritePage.chooseIndex.length + "项"
-                    color: Theme.textColor
-                    font.pixelSize: Style.textmain
-                }
+            width: chooseBarRow.implicitWidth + 2 * chooseArea.padding
+            x: favouriteChildPage.width - width - 24
+            y: favouriteChildPage.height - height - 12
+            z: 10
+            opacity: favouritePage.setMode === 2 ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            transform: Translate {
+                y: favouritePage.setMode === 2 ? 0 : 14
+                Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
             }
             Row {
-                y: 12
-                x: chooseArea.width - width - 16
-                spacing: 8
+                id: chooseBarRow
+                anchors.centerIn: parent
+                spacing: 6
                 QButton {
                     shadowEnabled: false
-                    height: 36
-                    radius: 20
+                    height: 32
+                    radius: 16
                     borderWidth: 1
                     buttonColor: "#fa4642"
+                    textColor: "#ffffff"
                     text: "取消收藏"
                     onClicked: Options.dialog.openSimpleDialog("取消收藏",
                         "将取消收藏选中的 " + favouritePage.chooseIndex.length + " 个歌单",
@@ -481,9 +516,9 @@ Item {
                 }
                 QButton {
                     shadowEnabled: false
-                    width: 92
-                    height: 36
-                    radius: 20
+                    width: 60
+                    height: 32
+                    radius: 16
                     borderWidth: 1
                     buttonColor: Theme.themeColor
                     textColor: Theme.primaryColor
@@ -540,6 +575,7 @@ Item {
         property list<int> chooseIndex: []
 
         content: Item {
+            id: songFavContent
             width: songFavListMusic.width
             height: songFavListMusic.height
 
@@ -581,8 +617,24 @@ Item {
                 Options.warned("已取消收藏 " + total + " 首歌曲", 1)
             }
 
+            readonly property bool allChosen: (FavoriteSongs.count > 0
+                                               && songFavListMusic.chooseIndex.length >= FavoriteSongs.count)
+
+            function toggleAllChoose(): void {
+                const total = FavoriteSongs.count
+                if (total === 0) return
+                if (songFavListMusic.chooseIndex.length >= total) {
+                    songFavListMusic.chooseIndex = []
+                } else {
+                    const all = []
+                    for (let i = 0; i < total; i++) all.push(i)
+                    songFavListMusic.chooseIndex = all
+                }
+            }
+
             // 顶栏
             Row {
+                id: songPlayRow
                 x: 136
                 y: 76
                 height: 36
@@ -595,14 +647,14 @@ Item {
                     shadowEnabled: false
                     buttonColor: Theme.sideColor
                     tipText: "播放当前收藏夹全部歌曲"
-                    onClicked: playAll(true)
+                    onClicked: songFavContent.playAll(true)
                 }
                 SButton {
                     width: 36; height: 36; radius: Style.labelRadius
                     iconCharacter: "\uf095"
                     buttonColor: Theme.sideColor
                     tipText: "全部加入播放列表"
-                    onClicked: playAll(false)
+                    onClicked: songFavContent.playAll(false)
                 }
                 SButton {
                     width: 36; height: 36; radius: Style.labelRadius
@@ -636,25 +688,65 @@ Item {
                 }
             }
 
+            // 顶栏右侧：普通态 [选择]；选择态 [全选][取消选择]。
+            // 两态各自成组、组内宽度固定：避免“全选”去追“取消选择”正在动画的宽度，
+            // 出现时看起来会先短后长（二次变长）。出现动画统一放在整组上做缩放淡入。
             Row {
-                x: songFavListMusic.width - width - 24
+                anchors.right: parent.right
+                anchors.rightMargin: 24
                 y: 26
                 height: 40
                 spacing: 8
-                z: 2
+                visible: songFavListMusic.setMode !== 2
+                opacity: visible ? 1 : 0
+                scale: visible ? 1 : 0.9
+                transformOrigin: Item.Right
+                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 QButton {
                     height: 40
                     radius: 20
-                    text: songFavListMusic.setMode === 2 ? "取消选择" : "选择"
+                    borderWidth: 1
+                    text: "选择"
                     iconCharacter: "\uf09f"
-                    buttonColor: songFavListMusic.setMode === 2 ? Theme.containColor : Theme.primaryColor
+                    buttonColor: Theme.primaryColor
+                    onClicked: songFavListMusic.setMode = 2
+                }
+            }
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 24
+                y: 26
+                height: 40
+                spacing: 8
+                visible: songFavListMusic.setMode === 2
+                opacity: visible ? 1 : 0
+                scale: visible ? 1 : 0.9
+                transformOrigin: Item.Right
+                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                QButton {
+                    width: songCancelBtn.width
+                    height: 40
+                    radius: 20
+                    borderWidth: 1
+                    text: "全选"
+                    buttonColor: songFavContent.allChosen ? Theme.themeColor : Theme.primaryColor
+                    textColor: songFavContent.allChosen ? Theme.primaryColor : Theme.fontColor
+                    tipText: songFavContent.allChosen ? "取消全选" : "全选"
+                    onClicked: songFavContent.toggleAllChoose()
+                }
+                QButton {
+                    id: songCancelBtn
+                    height: 40
+                    radius: 20
+                    borderWidth: 1
+                    text: "取消选择"
+                    iconCharacter: "\uf09f"
+                    buttonColor: Theme.containColor
                     onClicked: {
-                        if (songFavListMusic.setMode === 2) {
-                            songFavListMusic.setMode = 0
-                            songFavListMusic.chooseIndex = []
-                        } else {
-                            songFavListMusic.setMode = 2
-                        }
+                        songFavListMusic.setMode = 0
+                        songFavListMusic.chooseIndex = []
                     }
                 }
             }
@@ -700,6 +792,25 @@ Item {
                 }
             }
 
+            // 已选择数量：贴在搜索框左侧，与搜索框同一行基线。
+            // 窗口变窄时用 elide 收窄，避免和左侧的播放工具栏撞在一起。
+            Text {
+                visible: opacity > 0
+                x: favSearchInput.x - width - 12
+                width: Math.max(0, Math.min(implicitWidth,
+                    favSearchInput.x - 12 - (songPlayRow.x + songPlayRow.width) - 12))
+                y: favSearchInput.y
+                height: favSearchInput.height
+                text: "已选择:" + songFavListMusic.chooseIndex.length + "项"
+                color: Theme.textColor
+                font.pixelSize: Style.textmain
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+                opacity: songFavListMusic.setMode === 2 ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            }
+
             QListView {
                 id: favSongView
                 x: 24
@@ -709,7 +820,9 @@ Item {
                 model: favSongSort
                 clip: true
                 topMargin: 8
-                bottomMargin: 24
+                // 预留浮动操作条的高度，最后一行不会被胶囊挡住
+                bottomMargin: songFavListMusic.setMode === 2 ? 84 : 24
+                selectMode: songFavListMusic.setMode === 2
                 selectedIndices: songFavListMusic.chooseIndex
                 onClicked: (index) => {
                     if (songFavListMusic.setMode === 2) {
@@ -731,68 +844,50 @@ Item {
                 }
             }
 
-            // 选择操作条
-            Rectangle {
-                x: 0
-                y: songFavListMusic.height - 60
-                width: songFavListMusic.width
-                height: 60
-                visible: songFavListMusic.setMode === 2
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 1.0; color: Theme.sideColor }
-                }
-                QButton {
-                    shadowEnabled: false
-                    x: 16; y: 12
-                    width: 92; height: 36; radius: 20; borderWidth: 1
-                    buttonColor: (FavoriteSongs.count > 0
-                                  && songFavListMusic.chooseIndex.length >= FavoriteSongs.count)
-                                 ? Theme.themeColor : Theme.fullColor
-                    textColor: (FavoriteSongs.count > 0
-                                && songFavListMusic.chooseIndex.length >= FavoriteSongs.count)
-                               ? Theme.primaryColor : Theme.fontColor
-                    text: "全选"
-                    onClicked: {
-                        const total = FavoriteSongs.count
-                        if (total === 0) return
-                        if (songFavListMusic.chooseIndex.length >= total) {
-                            songFavListMusic.chooseIndex = []
-                        } else {
-                            const all = []
-                            for (let i = 0; i < total; i++) all.push(i)
-                            songFavListMusic.chooseIndex = all
-                        }
-                    }
-                }
-                Text {
-                    x: 118; y: 12
-                    width: 130; height: 36
-                    text: "已选择:" + songFavListMusic.chooseIndex.length + "项"
-                    color: Theme.textColor
-                    font.pixelSize: Style.textmain
-                    verticalAlignment: Text.AlignVCenter
+            // 选择操作条：只保留三个批量动作，宽度按按钮内容收紧，贴右下角悬浮
+            QSelectBar {
+                id: selectBar
+                width: songBarRow.implicitWidth + 2 * selectBar.padding
+                x: songFavListMusic.width - width - 24
+                y: songFavListMusic.height - height - 12
+                z: 5
+                opacity: songFavListMusic.setMode === 2 ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                // 出现时从下方滑入；用 transform 而不是改 y，窗口缩放时不会跟着晃
+                transform: Translate {
+                    y: songFavListMusic.setMode === 2 ? 0 : 14
+                    Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                 }
                 Row {
-                    y: 12
-                    x: parent.width - width - 16
-                    spacing: 8
+                    id: songBarRow
+                    anchors.centerIn: parent
+                    spacing: 6
                     QButton {
                         shadowEnabled: false
-                        height: 36; radius: 20; borderWidth: 1
+                        height: 32
+                        radius: 16
+                        borderWidth: 1
                         buttonColor: "#fa4642"
+                        textColor: "#ffffff"
                         text: "取消收藏"
-                        onClicked: removeChosen()
+                        onClicked: songFavContent.removeChosen()
                     }
                     QButton {
                         shadowEnabled: false
-                        height: 36; radius: 20; borderWidth: 1
+                        height: 32
+                        radius: 16
+                        borderWidth: 1
+                        buttonColor: Theme.containColor
                         text: "加入播放列表"
-                        onClicked: playAll(false)
+                        onClicked: songFavContent.playAll(false)
                     }
                     QButton {
                         shadowEnabled: false
-                        width: 92; height: 36; radius: 20; borderWidth: 1
+                        width: 60
+                        height: 32
+                        radius: 16
+                        borderWidth: 1
                         buttonColor: Theme.themeColor
                         textColor: Theme.primaryColor
                         text: "完成"

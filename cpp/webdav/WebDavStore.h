@@ -4,6 +4,7 @@
 // WebDAV 服务器配置与凭据：配置写 AppSettings，密码在 Windows 上用 DPAPI 加密后落盘
 #pragma once
 
+#include <QCborMap>
 #include <QCoreApplication>
 #include <QHash>
 #include <QJSEngine>
@@ -56,13 +57,19 @@ public:
     Q_INVOKABLE QString lastDir(const QString &id) const;
     Q_INVOKABLE void rememberDir(const QString &id, const QString &url);
 
+    // 多进程同步：重载磁盘配置、构建与合并同步载荷（服务器列表 / sidecars / 上次目录）
+    void reloadFromDisk();
+    QCborMap buildSyncPayload() const;
+    void applySyncPayload(const QCborMap &payload);
+
 signals:
     void serversChanged();
     void testFinished(const QString &id, bool ok, const QString &message);
+    void syncChanged(const QCborMap &payload);
 
 private:
     void load();
-    void save() const;
+    void save();
     int indexOf(const QString &id) const;
     inline static WebDavStore *s_instance = nullptr;
     class WebDavClient *m_client = nullptr;
@@ -71,6 +78,8 @@ private:
     mutable QVariantList m_publicServers;
     mutable bool m_publicDirty = true;
     QHash<QString, QVariantMap> m_sidecars;   // 会话内：音频 URL → {lyricsUrl, coverUrl}
+    QHash<QString, QString> m_lastDirs;       // 会话内：服务器 id → 上次目录 URL
+    bool m_applyingRemote = false;
     // 解密后的 Basic 头按服务器缓存（配置一变就失效）
     mutable QString m_authCacheId;
     mutable QString m_authCacheHeader;

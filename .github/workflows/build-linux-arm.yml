@@ -66,7 +66,7 @@ jobs:
           # 拿 linux_gcc_arm64 去那里找包只会报
           #   "The packages ['qt5compat', 'qt_base', ...] were not found while parsing XML"。
           # 官方对应关系：linux_arm64 + desktop → 架构 linux_gcc_arm64，
-          # 包落在 download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6103/，
+          # 包落在 download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/，
           # 解压到 $HOME/Qt/6.10.3/gcc_arm64。
           python3 -m aqt install-qt linux_arm64 desktop 6.10.3 linux_gcc_arm64 \
             -O "$HOME/Qt" \

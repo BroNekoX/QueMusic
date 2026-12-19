@@ -68,8 +68,10 @@ public slots:
             return;
         }
 
+        // Multi-process Daemon + UI access player_data.db concurrently;
+        // WAL mode with NORMAL synchronous and BUSY_TIMEOUT allows concurrent readers/writers safely.
         QSqlQuery pragma(db);
-        pragma.exec(QStringLiteral("PRAGMA journal_mode = DELETE"));
+        pragma.exec(QStringLiteral("PRAGMA journal_mode = WAL"));
         pragma.exec(QStringLiteral("PRAGMA synchronous = NORMAL"));
         pragma.exec(QStringLiteral("PRAGMA foreign_keys = ON"));
         DbService::ensureSchema(db);

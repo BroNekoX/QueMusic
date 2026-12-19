@@ -4,7 +4,7 @@
 # QueMusic - 跨平台音乐播放器 (Arch Linux 原生包)
 #
 # 注意:
-#   - 本包使用系统 Qt (6.11+), QWindowKit 需要针对系统 Qt 重新编译
+#   - 本包使用系统 Qt (6.10+), QWindowKit 需要针对系统 Qt 重新编译
 #   - 若遇到兼容问题, 请优先使用 AppImage (build-linux.sh)
 
 pkgname=quemusic

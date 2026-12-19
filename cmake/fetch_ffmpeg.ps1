@@ -1,4 +1,4 @@
-# 维护脚本：重建 <repo>/ffmpeg/{include,lib}
+﻿# 维护脚本：重建 <repo>/ffmpeg/{include,lib}
 #
 # 正常构建**不需要**运行本脚本——这批文件随仓库提供、构建无需联网。
 # 运行库 dll 不参与入库，构建时直接用 Qt 安装目录里的同名文件。
@@ -34,10 +34,24 @@ if (-not $QtBin) {
 if (-not $Toolchain) {
     $found = Get-ChildItem "C:\Qt\Tools" -Recurse -Depth 3 -Filter "llvm-dlltool.exe" -ErrorAction SilentlyContinue |
              Select-Object -First 1
+    if (-not $found) {
+        $found = Get-ChildItem "C:\Qt\Tools" -Recurse -Depth 3 -Filter "dlltool.exe" -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+    }
     if ($found) { $Toolchain = $found.DirectoryName }
 }
 if (-not $QtBin)     { throw "未找到 Qt 的 FFmpeg 共享库（avcodec-61.dll），请用 -QtBin 指定" }
-if (-not $Toolchain) { throw "未找到 llvm-dlltool，请用 -Toolchain 指定 llvm-mingw 的 bin 目录" }
+if (-not $Toolchain) { throw "未找到 llvm-dlltool / dlltool，请用 -Toolchain 指定 MinGW 的 bin 目录" }
+
+$dlltool = Join-Path $Toolchain "llvm-dlltool.exe"
+if (-not (Test-Path $dlltool)) { $dlltool = Join-Path $Toolchain "dlltool.exe" }
+if (-not (Test-Path $dlltool)) { throw "在 $Toolchain 下未找到 llvm-dlltool.exe 或 dlltool.exe" }
+
+$gendef = Join-Path $Toolchain "gendef.exe"
+$objdump = Join-Path $Toolchain "objdump.exe"
+if (-not (Test-Path $gendef) -and -not (Test-Path $objdump)) {
+    throw "在 $Toolchain 下既无 gendef.exe 也无 objdump.exe，无法提取 DLL 导出表"
+}
 
 New-Item -ItemType Directory -Force -Path (Join-Path $dest "lib") | Out-Null
 
@@ -46,8 +60,25 @@ Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 Push-Location $tmp
 foreach ($k in $modules.Keys) {
-    & (Join-Path $Toolchain "gendef.exe") (Join-Path $QtBin "$k.dll") | Out-Null
-    & (Join-Path $Toolchain "llvm-dlltool.exe") -d "$k.def" -D "$k.dll" `
+    $dllPath = Join-Path $QtBin "$k.dll"
+    if (Test-Path $gendef) {
+        & $gendef $dllPath | Out-Null
+    } else {
+        # 标准 MinGW 未自带 gendef 时，用 objdump -p 提取导出表生成 .def
+        $inTable = $false
+        $exports = New-Object System.Collections.Generic.List[string]
+        $exports.Add("LIBRARY `"$k.dll`"")
+        $exports.Add("EXPORTS")
+        foreach ($line in (& $objdump -p $dllPath)) {
+            if ($line -match '\[Ordinal/Name Pointer\] Table') { $inTable = $true; continue }
+            if ($inTable) {
+                if ([string]::IsNullOrWhiteSpace($line)) { break }
+                if ($line -match '^\s*\[\s*\d+\]\s+(\S+)') { $exports.Add("  $($Matches[1])") }
+            }
+        }
+        Set-Content -Path "$k.def" -Value $exports -Encoding ASCII
+    }
+    & $dlltool -d "$k.def" -D "$k.dll" `
         -l (Join-Path $dest "lib\$($modules[$k]).dll.a")
 }
 Pop-Location

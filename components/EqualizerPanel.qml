@@ -115,16 +115,15 @@ Column {
 
             SettingItemCard {
                 label: "输出缓冲"
-                tip: "范围 10-100 ms，越小延迟越低；默认 30 ms"
+                tip: "范围 10-100 ms，越小延迟越低；默认 50 ms"
                 width: panel.controlWidth
                 QSlider {
-                    live: false
                     from: 10
                     to: 100
                     stepSize: 10
                     leftText: true
                     valueText: value + " ms"
-                    value: panel.engine ? panel.engine.bufferMs : 30
+                    value: panel.engine ? panel.engine.bufferMs : 50
                     onMoved: {
                         if (panel.engine)
                             panel.engine.bufferMs = value

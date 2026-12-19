@@ -26,14 +26,21 @@ MvProxy::MvProxy(QObject *parent)
     : QObject(parent), m_server(new QTcpServer(this)), m_nam(new QNetworkAccessManager(this))
 {
     connect(m_server, &QTcpServer::newConnection, this, &MvProxy::handleNewConnection);
-    m_server->listen(QHostAddress::LocalHost, 0);
+}
+
+bool MvProxy::ensureListening()
+{
+    if (m_server->isListening())
+        return true;
+    return m_server->listen(QHostAddress::LocalHost, 0);
 }
 
 QString MvProxy::playableUrl(const QString &remoteUrl, const QString &referer)
 {
     const QUrl url(remoteUrl);
-    if (!m_server->isListening() || !url.isValid()
-        || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https")))
+    if (!url.isValid()
+        || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
+        || !ensureListening())
         return remoteUrl;
 
     const QString key = QUuid::createUuid().toString(QUuid::WithoutBraces);
