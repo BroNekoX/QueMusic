@@ -357,6 +357,7 @@ endif()
 | Workflow | 触发 | 作用 |
 |---|---|---|
 | flatpak.yml | PR / tag | flatpak-builder-lint + 试构建，防止 manifest 漂移 |
+| build-arch.yml（已落地） | tag / 手动 | Arch 容器内 makepkg 构建 x86_64 + aarch64 的 `quemusic` 稳定包，校验后挂 Release |
 | aur.yml | tag | makepkg 校验 + 自动 push .SRCINFO |
 | msix.yml | tag | 构建 + build-msix.ps1，产物挂 Release |
 | winget.yml | release | wingetcreate update |

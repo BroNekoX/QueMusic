@@ -17,6 +17,7 @@
 | **Windows** | `QueMusic-setup.exe`（Inno Setup） | 本机 | ✅ 需要 Windows |
 | **Linux** | `QueMusic-x86_64.AppImage` | 本机（任何发行版） | ✅ 需要 Linux |
 | **macOS** | `QueMusic-0.1.0-macOS-{arm64,x86_64}.dmg` | GitHub Actions 云端 | ❌ 不需要 Mac！ |
+| **Arch Linux** | `quemusic-<version>-<pkgrel>-{x86_64,aarch64}.pkg.tar.zst` | GitHub Actions 云端（`arch/`） | ❌ 不需要 Arch 本机 |
 
 ## 二、macOS 打包（无需 Mac，用 GitHub Actions）
 
@@ -151,21 +152,44 @@ chmod +x QueMusic-x86_64.AppImage
 
 ## 四、Arch 原生包（Nyarch / Arch）
 
-### 方式 A：makepkg 本地打包
+稳定包 `quemusic` 的 PKGBUILD 位于 `packaging/arch/PKGBUILD`，**直接以仓库 checkout
+（含递归子模块）为源码**，用系统 Qt（6.10+）编译，`pkgver()` 从根目录 `CMakeLists.txt`
+的 `project(VERSION)` 读取版本号。跟踪 `main` 的 AUR VCS 包（`quemusic-git`）见
+`packaging/aur/PKGBUILD`。
+
+### 方式 A：本地 makepkg
 
 ```bash
-cd packaging
-makepkg -si        # 构建并安装
+git submodule update --init --recursive     # 首次或子模块有更新时
+cd packaging/arch
+makepkg -si        # 构建并安装（依赖由 pacman 自动安装）
 ```
 
-### 方式 B：直接构建（使用当前源码）
+### 方式 B：GitHub Actions 云端出包（x86_64 + aarch64）
+
+工作流 `.github/workflows/build-arch.yml` 在 Arch 容器内运行
+`packaging/arch/ci-build.sh`：安装系统 Qt（Arch 当前为 6.12）与构建依赖 → `namcap PKGBUILD` →
+`makepkg`（统一 zstd 包格式）→ 校验包结构 / 架构 / 动态依赖 → `pacman -U` 安装 →
+`tests/smoke-stderr.sh` 启动冒烟。
+
+- 触发：Actions → **Build Arch Linux 包** → Run workflow；推 `v*` tag 自动构建并挂到
+  Release；也会被 `release.yml` 一键发布流程复用
+- 产物：artifact `QueMusic-arch-x86_64` / `QueMusic-arch-aarch64`，
+  内含 `quemusic-<version>-<pkgrel>-<arch>.pkg.tar.zst`
+- 本地复现（需要 Docker）：
 
 ```bash
-cp PKGBUILD .      # 放到项目根目录
-makepkg -si
+# x86_64
+docker run --rm -v "$PWD:/workspace" archlinux:base-devel \
+    bash /workspace/packaging/arch/ci-build.sh
+# aarch64（原生 arm64 主机；x86 主机可加 --platform linux/arm64）
+docker run --rm -v "$PWD:/workspace" menci/archlinuxarm:base-devel \
+    bash /workspace/packaging/arch/ci-build.sh
 ```
 
-> ⚠️ **注意**：Arch 包使用**系统 Qt 6.10+** 编译，QWindowKit 会针对系统 Qt 重新构建。
+安装云端产物：`sudo pacman -U quemusic-<version>-<pkgrel>-<arch>.pkg.tar.zst`。
+
+> ⚠️ **注意**：Arch 包使用**系统 Qt（6.10+，CI 环境为 Arch 当前版本）** 编译，QWindowKit 会针对系统 Qt 重新构建。
 > 如果遇到窗口/兼容问题，请优先使用 AppImage 版本。
 
 ## 五、发布前必测项（Wayland / macOS）
@@ -183,10 +207,15 @@ makepkg -si
 ```
 .github/workflows/
 ├── build-macos.yml     # macOS 云端打包（GitHub Actions）
+├── build-arch.yml      # Arch Linux 包云端打包（x86_64 + aarch64）
 packaging/
 ├── build-linux.sh      # Linux AppImage 一键打包脚本
 ├── QueMusic.desktop    # Linux 桌面入口文件
-├── PKGBUILD            # Arch 原生包脚本
+├── arch/
+│   ├── PKGBUILD        # Arch 稳定包 quemusic（x86_64 / aarch64）
+│   └── ci-build.sh     # Arch 容器内构建脚本（CI 与本地复用）
+├── aur/PKGBUILD        # AUR VCS 包 quemusic-git
+├── PKGBUILD            # 旧 Arch 包脚本（已迁移，仅作历史参考）
 └── README.md           # 本说明
 ```
 

@@ -20,6 +20,11 @@
 
 ### 构建
 - 去掉合并版对 Qt 6.11+ 的回调 API 与 FFmpeg 9.0.2 的依赖，恢复 Qt 6.10.3 + FFmpeg 7.1.3 基线（CMake/CI/打包文档同步）。
+- 新增 Arch Linux 原生包 CI（`.github/workflows/build-arch.yml`）：在 Arch 容器内以
+  `packaging/arch/PKGBUILD` 构建 `quemusic` 包，产出 x86_64 与 aarch64 两种
+  `.pkg.tar.zst`，推 tag 时挂到 Release，并纳入 `release.yml` 一键发布流程；
+  构建脚本 `packaging/arch/ci-build.sh` 同时做 `namcap` 检查、包结构与架构校验、
+  `pacman -U` 安装与启动冒烟
 
 ## [0.9.2] - 2026-12-09
 

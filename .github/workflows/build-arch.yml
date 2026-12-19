@@ -1,0 +1,85 @@
+name: Build Arch Linux 包（x86_64 + aarch64）
+
+# 产出 Arch Linux 原生包（quemusic-<version>-<pkgrel>-<arch>.pkg.tar.zst），
+# 用系统 Qt 6.12 编译（packaging/arch/PKGBUILD），不是 AppImage / 便携 tar。
+#
+# 做法：runner 上直接跑官方 Arch 容器（x86_64: archlinux:base-devel，
+# aarch64: menci/archlinuxarm:base-devel），把仓库挂进去，由
+# packaging/arch/ci-build.sh 在容器内完成：
+#   装依赖 → namcap PKGBUILD → makepkg → 校验包结构与架构 → pacman -U 安装
+#   → tests/smoke-stderr.sh 启动冒烟
+# 不用 GitHub 的 container: 作业，是因为 Arch 镜像里没有 node/git，
+# actions/checkout 等 action 在容器内跑不起来。
+#
+# 触发方式：手动（workflow_dispatch）/ 推送 v* tag / 被 release.yml 以 workflow_call 复用。
+
+on:
+  # 手动触发只产出 artifact，不发 Release
+  workflow_dispatch:
+  # 打 tag 时自动构建，并挂到对应 tag 的 Release 上
+  push:
+    tags:
+      - "v*"
+  # 给「一键发布」流程（release.yml）复用
+  workflow_call:
+
+permissions:
+  contents: write   # 打 tag 时挂 Release 需要（与 build-linux*.yml / build-macos.yml 一致）
+
+jobs:
+  build-arch:
+    name: Arch 包 (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 两种架构都必须用原生 runner：makepkg 在容器内本地编译，
+          # 不做交叉编译（Qt 的 moc/rcc 等 host 工具与目标架构一致）。
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image: archlinux:base-devel
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: menci/archlinuxarm:base-devel
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          # PKGBUILD 直接以仓库 checkout 为源码构建（QWindowKit / TagLib / Crypto++
+          # 及 taglib 内嵌的 utfcpp 子模块都必须是完整内容）
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Build Arch package（容器内 makepkg + 校验 + 冒烟）
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e EXPECTED_ARCH="${{ matrix.arch }}" \
+            "${{ matrix.image }}" \
+            bash /workspace/packaging/arch/ci-build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QueMusic-arch-${{ matrix.arch }}
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+      # 与 build-macos.yml / build-linux*.yml 同款：只在「打 tag」时执行，
+      # 自动挂到该 tag 的 Release（action-gh-release 幂等，多流程并发写同一
+      # Release 也不会冲突）。
+      - name: Attach to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.pkg.tar.zst
+          generate_release_notes: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

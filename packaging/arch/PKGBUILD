@@ -1,0 +1,67 @@
+# Maintainer: QueMusic Contributors
+#
+# QueMusic —— Arch Linux 稳定包（quemusic）。
+#
+# 本 PKGBUILD 直接以仓库 checkout（含递归子模块）为源码构建：
+#   - 本地：cd packaging/arch && makepkg -s
+#   - CI：  .github/workflows/build-arch.yml 在 Arch 容器内调用 makepkg，
+#           产出 x86_64 / aarch64 两种 .pkg.tar.zst 并挂到 Release。
+#
+# 跟踪 main 的 AUR VCS 包见 packaging/aur/PKGBUILD（quemusic-git）。
+# 版本号由 pkgver() 从根目录 CMakeLists.txt 的 project(VERSION) 读取。
+
+pkgname=quemusic
+pkgver=0.9.2
+pkgrel=1
+pkgdesc="A high-performance music player built with Qt 6 and QML"
+arch=('x86_64' 'aarch64')
+url="https://github.com/BroNekoX/QueMusic"
+license=('Apache-2.0')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-multimedia'
+    # 应用走 QtMultimedia 的 FFmpeg 后端（MV/媒体），必须显式带上后端提供者
+    'qt6-multimedia-ffmpeg'
+    # QML 运行时按插件方式加载：SVG 窗口栏图标 / Wayland 平台插件
+    'qt6-svg'
+    'qt6-wayland'
+    'ffmpeg'
+    'hicolor-icon-theme'
+    'libx11'
+    'zlib'
+)
+makedepends=('cmake' 'ninja' 'pkgconf' 'qt6-shadertools')
+conflicts=('quemusic-git' 'quemusic-bin')
+options=('!debug' '!lto')
+# 源码就是当前仓库 checkout，不需要下载；makepkg 允许空 source/sha256sums
+source=()
+sha256sums=()
+
+_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# 版本号单一来源：根目录 CMakeLists.txt 的 project(QueMusic VERSION x.y.z)。
+pkgver() {
+    sed -n 's/^project(QueMusic VERSION \([0-9][0-9.]*\).*/\1/p' \
+        "${_repo_root}/CMakeLists.txt" | head -n 1
+}
+
+build() {
+    cmake -B "${srcdir}/build" -S "${_repo_root}" -G Ninja \
+        -DCMAKE_BUILD_TYPE=None \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DQUEMUSIC_ENABLE_LTO=OFF \
+        -DQUEMUSIC_QML_LINT=OFF
+    cmake --build "${srcdir}/build" --parallel
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install "${srcdir}/build"
+
+    install -Dm644 "${_repo_root}/LICENSE" \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "${_repo_root}/NOTICE" \
+        "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+    install -Dm644 "${_repo_root}/THIRD_PARTY_NOTICES.md" \
+        "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+}

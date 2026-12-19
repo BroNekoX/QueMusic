@@ -1,0 +1,6 @@
+# makepkg 本地构建产物
+src/
+pkg/
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.log
