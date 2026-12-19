@@ -85,7 +85,10 @@ static QString appConfigPath()
 
 static void useAppSettings(const QString &configPath)
 {
-    useAppSettings(configPath);
+    // QSettings() 默认用 Windows 注册表；必须指向与 Config 相同的 Ini，
+    // 且要在任何 AppSettings 读取之前调用。
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
 }
 
 static void applyCoreMetadata(QCoreApplication &application)
