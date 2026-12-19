@@ -11,11 +11,7 @@
 class DesktopLyricsWindow;
 class DesktopMiniPlayerWindow;
 
-// 桌面部件生命周期控制器：统一管理桌面歌词（DesktopLyricsWindow）与
-// 小窗播放器（DesktopMiniPlayerWindow）两个独立原生悬浮窗的创建、样式同步与销毁。
-// - 监听 Config::desktopLyricsOn / desktopMiniPlayerOn 开关（支持两窗并存）；
-// - 打开即创建并注入当前调色板，关闭即 hide + deleteLater 销毁不留缓存；
-// - 响应系统深浅色变更及外部 reloadStyle() 实时刷新全部存活部件。
+// 管理桌面歌词与小窗两个原生悬浮窗的创建、调色板同步与销毁（Config 开关控制，可并存）。
 class DesktopWidgetsController : public QObject
 {
     Q_OBJECT

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // 弹簧动画器：把目标属性用阻尼弹簧推到 to。错峰、融合等编排在 QML，这里只管怎么动。
 // 每帧挂 QQuickWindow::afterAnimating 解一次运动方程，位置与速度都是状态量，
 // 换目标时保留速度自然弯过去。duration 换算成角频率，bounce 换算成阻尼比。

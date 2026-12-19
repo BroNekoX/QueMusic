@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 系统全局快捷键后端接口：Windows RegisterHotKey / macOS Carbon / X11 GrabKey。
 // 各后端只负责"注册 / 注销 + 触发上报"，键位来源与动作分发由 GlobalShortcutManager 编排。
 #pragma once

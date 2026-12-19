@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // FFmpeg 解码器：解封装 + 解码 + 重采样，统一输出 float32 交错 PCM
 #pragma once
 
@@ -53,12 +52,8 @@ public:
 
     const Meta &meta() const { return m_meta; }
 
-    // 渐进式下载（仍在增长的 .part 文件）支持：以下由调用方在每次 open() 之前按需设置，close() 不清理。
-    //
-    // 供数探针：返回 true 表示文件还会继续增长。设置后 open() 走自定义 AVIO：读到当前文件尾时
-    // 在 IO 回调里阻塞等数据，而不是把 EOF 报给 FFmpeg（解封装器一旦看到 EOF 会 flush 解析器、
-    // 产出截断帧，上层还会把它误判成"播完"）。探针返回 false 后读到文件尾才是真 EOF。
-    // 未设置时走 FFmpeg 自带的协议栈，行为与普通文件/网络源完全一致。
+    // 渐进式下载提示（open 前设置）：feedingProbe=true 表示文件还在增长，自定义 AVIO 在
+    // 文件尾等数据，不把当前尾当 EOF；探针为 false 后才 EOF。未设置走内置协议栈。
     void setFeedingProbe(std::function<bool()> probe);
     bool hasFeedingProbe() const { return static_cast<bool>(m_feedingProbe); }
     // 等数据超过阈值（约 300ms）时回调 true，数据恢复后回调 false（解码线程调用，仅在状态翻转时触发）

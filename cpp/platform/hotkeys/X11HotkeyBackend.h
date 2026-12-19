@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 全局快捷键后端（X11）：XGrabKey 被动抓取 + 自建 X 连接收事件。
 // 仅在 QUEMUSIC_HAS_X11（CMake 探测到 X11 开发环境）时编译；Wayland 会话
 // 退化为不可用（NullHotkeyBackend 兜底），系统媒体键仍可经 MPRIS 工作。

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // Portions based on QWindowKit example code:
 // Copyright (C) 2023-2024 Stdware Collections (https://www.github.com/stdware)
 // Copyright (C) 2021-2023 wangwenx190 (Yuhang Zhao)
@@ -79,12 +78,22 @@ static void applyRenderOptions(const QString &configPath)
 
 }
 
+static QString appConfigPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+}
+
+static void useAppSettings(const QString &configPath)
+{
+    useAppSettings(configPath);
+}
+
 static void applyCoreMetadata(QCoreApplication &application)
 {
     application.setOrganizationName(QStringLiteral("BroNekoX"));
     application.setOrganizationDomain(QStringLiteral("com.bronekox.quemusic"));
     application.setApplicationName(QStringLiteral("QueMusic"));
-    // 版本号由 CMake 注入（QUEMUSIC_VERSION 宏，来源于 CMakeLists 的 project VERSION），不再手写
+    // 版本号由 CMake 的 project VERSION 经 QUEMUSIC_VERSION 注入。
     application.setApplicationVersion(QStringLiteral(QUEMUSIC_VERSION));
 }
 
@@ -95,13 +104,8 @@ static void setupApplicationMetadata(QApplication &application)
 #if defined(Q_OS_WIN)
     application.setWindowIcon(QIcon(QStringLiteral(":/QueMusic/resources/icon.ico")));
 #elif defined(Q_OS_MACOS)
-    // Dock 图标双轨策略（画布生成与规范依据见 packaging/make-icons.py）：
-    // - bundle 内运行且 macOS 26+：不设置 windowIcon。Qt 的 Cocoa 插件会把
-    //   windowIcon 覆盖到 NSApp 上，把 bundle 里 icon.icns（modern 全出血样式）
-    //   顶掉，全出血图又被系统放大一圈——这正是"图标大一圈 + 启动先闪通用
-    //   图标"的根因。交给系统渲染 bundle 图标即可。
-    // - macOS 15 及更早：系统不会自动裁圆角，设置 legacy 留白圆角画布兜底；
-    //   26+ 的未打包开发运行则用 modern 画布，系统会裁成标准 squircle。
+    // macOS 26+ bundle 用系统 icon.icns（设置 windowIcon 会覆盖它）；旧系统或未打包运行时
+    // 才设置窗口图标，canvas 规格见 packaging/make-icons.py。
     const bool bundled = QCoreApplication::applicationDirPath()
                              .endsWith(QLatin1String("/Contents/MacOS"));
     const bool macOS26Plus = QSysInfo::productVersion()
@@ -191,19 +195,24 @@ static bool sendShowMainWindowToDaemon(const QString &serverName,
             while (true) {
                 QCborMap msg;
                 bool protoErr = false;
-                if (!tryDecodeFrame(readBuf, msg, &protoErr))
+                if (!tryDecodeFrame(readBuf, msg, &protoErr)) {
+                    if (protoErr) {
+                        socket.disconnectFromServer();
+                        return false;
+                    }
                     break;
+                }
                 if (msg.value(IpcField::Type).toString() == IpcType::Response
                     && msg.value(IpcField::Id).toInteger(0) == kReqId) {
                     socket.disconnectFromServer();
-                    return true;
+                    return msg.value(IpcField::Ok).toBool(false);
                 }
             }
         }
     }
 
     socket.disconnectFromServer();
-    return true;
+    return false;
 }
 
 enum class DaemonEnsureResult {
@@ -280,7 +289,7 @@ static int runSingleProcess(int argc, char *argv[])
     // AppUserModelID 必须早于 UI；注册表/快捷方式延后到事件循环
     WindowsAppIdentity::applyProcessIdentity();
 
-    const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    const QString configPath = appConfigPath();
     applyRenderOptions(configPath);
 
     QApplication::setHighDpiScaleFactorRoundingPolicy(
@@ -291,17 +300,16 @@ static int runSingleProcess(int argc, char *argv[])
     QQuickWindow::setDefaultAlphaBuffer(true);
     setupApplicationMetadata(application);
 
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
+    useAppSettings(configPath);
 
     QQmlEngine engine;
     qml_register_types_QueMusic();   // 注册 QML_ELEMENT 类型（qrc 资源也可用了）
     engine.addImportPath(QStringLiteral("qrc:/"));
 
     // 必须在任何 QML Text 创建之前应用：Text 只在构造时继承应用字体
-    Style::instance()->applyGlobalFont();
+    Style::instance();
 
-    LogManager::create(&engine, &engine);   // 日志单例：接管 Qt 消息，写入安装目录/logs
+    LogManager::create(&engine, &engine);   // 日志单例：接管 Qt 消息
     AccountManager *accountManager = AccountManager::create(&engine, &engine);   // 账号单例
 
     MusicApiService::setSharedAccountManager(accountManager);   // 在线音乐 API 单例
@@ -347,13 +355,9 @@ static int runDaemon(int argc, char *argv[])
     application.setQuitOnLastWindowClosed(false);
     setupApplicationMetadata(application);
 
-    const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
+    const QString configPath = appConfigPath();
+    useAppSettings(configPath);
 
-    // Daemon 不构造 Style 单例；在任何 QSettings/AppSettings 读盘之前注册 QList<QColor>，
-    // 防止 QVariant::load 报 unknown user type 并在 sync() 时将 Style/colorList 写坏为 @Invalid()
-    qRegisterMetaType<QList<QColor>>("QList<QColor>");
     AppFont::apply(AppSettings::get<int>(QStringLiteral("Style"), "globalFont", 1),
                    AppSettings::get<QString>(QStringLiteral("Style"), "fontStyle", QString()));
 
@@ -389,7 +393,7 @@ static int runUiClient(int argc, char *argv[], const LaunchOptions &launch)
     setProcessMode(ProcessMode::UiClient);
     WindowsAppIdentity::applyProcessIdentity();
 
-    const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    const QString configPath = appConfigPath();
     applyRenderOptions(configPath);
 
     QApplication::setHighDpiScaleFactorRoundingPolicy(
@@ -400,15 +404,14 @@ static int runUiClient(int argc, char *argv[], const LaunchOptions &launch)
     QQuickWindow::setDefaultAlphaBuffer(true);
     setupApplicationMetadata(application);
 
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
+    useAppSettings(configPath);
 
     QQmlEngine engine;
     qml_register_types_QueMusic();
     engine.addImportPath(QStringLiteral("qrc:/"));
 
     // 必须在任何 QML Text 创建之前应用：Text 只在构造时继承应用字体
-    Style::instance()->applyGlobalFont();
+    Style::instance();
 
     // 在连接 IPC 之前预创建所有 UI 单例，保证各远程代理先订阅 IpcClient::eventReceived
     LogManager::create(&engine, &engine);

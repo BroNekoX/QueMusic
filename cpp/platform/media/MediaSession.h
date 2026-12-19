@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 统一系统媒体集成入口：接一次线，按平台选后端。
 #pragma once
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "DownloadManager.h"
 #include "daemon/ProcessMode.h"
 #include "proxy/DownloadManagerRemote.h"

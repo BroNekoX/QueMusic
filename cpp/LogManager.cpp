@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 #include "LogManager.h"
 
 #include "Config.h"
@@ -24,25 +23,26 @@ std::atomic<LogManager *> LogManager::s_instance{ nullptr };
 LogManager::LogManager(QObject *parent)
     : QObject(parent)
 {
-    // 1) 先注册全局实例指针（消息处理器可能在任何时刻被调用）
+    // 先注册实例：消息处理器可能在任何时刻被调用。
     s_instance.store(this);
 
-    // 2) 确定日志目录：优先“安装目录/logs”；不可写时回退到用户数据目录（多平台健壮性）
+    // 日志写入用户数据目录（QStandardPaths::AppDataLocation/logs）。
     QString baseDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/logs");
     m_logDir = QDir(baseDir).absolutePath();
 
     m_enabled = Config::instance()->logEnabled();
     m_minimumLevel = qBound(int(Level::Debug), Config::instance()->logLevel(), int(Level::Fatal));
 
-    // 4) 立即创建/打开今天的日志文件并写入会话横幅
+    // 打开今天的日志文件并写入会话横幅。
     ensureLogFile();
 
     qInstallMessageHandler(&LogManager::messageHandler);
 
-    // 预览刷新合并器：单次触发，日志密集时只在静默 300ms 后重建一次预览
-    m_previewTimer.setSingleShot(true);
-    m_previewTimer.setInterval(300);
-    connect(&m_previewTimer, &QTimer::timeout, this, &LogManager::refreshPreview);
+    if (!isDaemon()) {
+        m_previewTimer.setSingleShot(true);
+        m_previewTimer.setInterval(300);
+        connect(&m_previewTimer, &QTimer::timeout, this, &LogManager::refreshPreview);
+    }
 
     info(QStringLiteral("日志系统已启动"), QStringLiteral("系统"));
 }
@@ -166,13 +166,13 @@ void LogManager::writeLine(int level, const QString &category, const QString &me
     if (level >= Level::Warning)
         m_file.flush();
 
-    m_recentLines.append(line);
-    constexpr int kMaxPreviewLines = 500;
-    while (m_recentLines.size() > kMaxPreviewLines)
-        m_recentLines.removeFirst();
-
-    // 重建预览 = 500 条字符串拼接：警告成串出现时必须合并，不能逐条重建
-    m_previewTimer.start(level >= Level::Warning ? 0 : 300);
+    if (!isDaemon()) {
+        m_recentLines.append(line);
+        constexpr int kMaxPreviewLines = 500;
+        while (m_recentLines.size() > kMaxPreviewLines)
+            m_recentLines.removeFirst();
+        m_previewTimer.start(level >= Level::Warning ? 0 : 300);
+    }
 }
 
 void LogManager::ensureLogFile()
@@ -207,7 +207,7 @@ void LogManager::ensureLogFile()
         m_file.write("\n");
         m_file.flush();
 
-        if (m_recentLines.isEmpty()) {
+        if (!isDaemon() && m_recentLines.isEmpty()) {
             m_recentLines.append(banner);
             m_preview = m_recentLines.join(QLatin1Char('\n'));
             emit logPreviewChanged();

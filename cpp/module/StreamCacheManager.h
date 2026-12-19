@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 在线音乐磁盘缓存管理器（渐进式下载，边下边播）
 #ifndef STREAMCACHEMANAGER_H
 #define STREAMCACHEMANAGER_H
@@ -22,14 +21,9 @@ class QNetworkReply;
 
 class StreamCacheManager;
 
-// 会话：一个缓存键对应的一次获取过程。对象归 StreamCacheManager 所有（不要 delete），
-// 调用方通过 obtain() 取得引用、release() 归还，严格配对。
-//
-//   ready()      恰好发一次，表示"现在可以起播"；对之后接入的引用方按 queued 补发，不会错过。
-//                Streamed：已下载到起播门控；Direct / WaitForComplete：完整文件已就绪。
-//   failed()     最多发一次。未起播的会话一失败即报；已起播的会话先做有限次断线续传，
-//                重试耗尽才报。调用方收到后应 release() 并回退直连。
-//   会话引用归零（release）时立即停止网络，.part 保留供下次续传；再次 obtain 同一键会接着下。
+// 会话归 StreamCacheManager 所有（不要 delete），obtain()/release() 引用计数严格配对。
+// ready() 每次起播前按 queued 补发一次；failed() 最多一次（已起播会先有限续传）。
+// 引用归零即停网络、保留 .part 供续传；再次 obtain 同一键继续。
 class StreamCacheSession : public QObject
 {
     Q_OBJECT
@@ -84,7 +78,7 @@ private:
     bool validateFetchResponse(int status, const QByteArray &contentRange);
     void onFetchReadyRead();
     void onFetchFinished();
-    void handleFetchFailure(int networkError, int httpStatus, const QString &reason);
+    void handleFetchFailure(int httpStatus, const QString &reason);
     void finishDownload();
     void failSession(const QString &reason);
     bool tryFinalize();

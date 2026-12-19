@@ -11,6 +11,7 @@
 #include "OnlineListModel.h"
 #include "PlaybackCursor.h"
 #include "QualityHashCache.h"
+#include "audio/AudioDsp.h"
 #include "audio/FfmpegDecoder.h"
 
 #include <QByteArray>
@@ -359,6 +360,17 @@ void checkFfmpegDecoder(Report &report)
     report.check(decoder.readFrames(buffer.data(), 1024) > 0, "ffmpeg decoder read after seek");
 }
 
+void checkAudioDspLimiter(Report &report)
+{
+    AudioDsp dsp;
+    dsp.prepare(48000.0);
+    dsp.setLimiter(true, -12.0);
+    std::vector<float> samples(4096, 1.0f);
+    dsp.process(samples.data(), int(samples.size()), 1);
+    report.check(samples.back() < 0.4f, "dsp limiter threshold applies",
+                 QStringLiteral("sample=%1").arg(samples.back()));
+}
+
 void checkPlaybackCursor(Report &report)
 {
     // 列表模式：上一首/下一首按队列下标走
@@ -451,6 +463,7 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkDispatch(report);
     checkLyrics(report);
     checkFfmpegDecoder(report);
+    checkAudioDspLimiter(report);
     checkPlaybackCursor(report);
 
     if (context.qualityCache) {

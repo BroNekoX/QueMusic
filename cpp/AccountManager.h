@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // AccountManager — 在线音乐账号登录态管理
-//
 #ifndef ACCOUNTMANAGER_H
 #define ACCOUNTMANAGER_H
 
@@ -25,6 +23,7 @@ class QNetworkReply;
 class QJSEngine;
 
 class ApiHelper;
+class SettingsFile;
 
 class AccountManager : public QObject
 {
@@ -221,7 +220,7 @@ private:
     Q_INVOKABLE void onNeteaseFetchError(const QString &msg);
     void storeNeteaseCookieString(const QString &cookieStr);
     // 客户端身份：稳定 deviceId + os=pc；SDK 默认每进程随机 + iPhone 身份，易判异常
-    QString ensureNeteaseDeviceId();
+    QString ensureNeteaseDeviceId(SettingsFile &s);
     // 设备匿名注册换 MUSIC_A（网易云的可信设备凭证）；阻塞调用，须在工作线程里用
     void ensureNeteaseAnonymousToken();
     QString mergeNeteaseIdentity(const QString &cookie) const;
@@ -235,16 +234,16 @@ private:
     void persistNetease();
     void persistKugou();
     void ensureKugouDevice(); // guid/dfid/mid：签名与取址都依赖，缺一不可
-    void loadNetease();
-    void loadKugou();
+    void loadNetease(SettingsFile &s);
+    void loadKugou(SettingsFile &s);
     void persistSpotify();
     void persistApple();
-    void loadSpotify();
-    void loadApple();
+    void loadSpotify(SettingsFile &s);
+    void loadApple(SettingsFile &s);
     void persistBilibili();
-    void loadBilibili();
+    void loadBilibili(SettingsFile &s);
     void persistQQ();
-    void loadQQ();
+    void loadQQ(SettingsFile &s);
     void pollBilibili();
     void onBilibiliKey(QNetworkReply *reply);
     void onBilibiliPoll(QNetworkReply *reply);

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 全局快捷键后端（Windows）：RegisterHotKey 系统级注册 + WM_HOTKEY 消息过滤。
 // 以 hwnd = nullptr 注册时 WM_HOTKEY 投递到线程消息队列，经 Qt 事件泵被
 // QAbstractNativeEventFilter 捕获——无需窗口句柄，daemon 无头进程同样可用；

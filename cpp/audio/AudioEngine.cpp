@@ -172,7 +172,6 @@ struct AudioEngine::LocalCore
     QList<QAudioDevice> outputs;
     QMediaDevices devices;
     std::atomic<int> rateMilli{1000};
-    std::atomic<int> stretchSpeedMilli{1000};
     std::atomic<int> pitchMilli{1000};
     qint64 lastEmittedPosition = -1;
 
@@ -469,6 +468,7 @@ bool AudioEngine::setupSink()
     m_local->sinkStarting.store(false, std::memory_order_release);
     m_local->sinkRunning.store(false, std::memory_order_release);
     m_local->activeDeviceId.clear();
+    const int setupSeq = m_local->setupSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
 
     const QAudioDevice device = resolveDevice();
     if (device.isNull()) {
@@ -515,7 +515,6 @@ bool AudioEngine::setupSink()
     m_local->audioFrozen.store(true, std::memory_order_release);
     markParamsPending();
 
-    const int setupSeq = m_local->setupSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
     const int bufferMs = qBound(kBufferMsMin, m_bufferMs, kBufferMsMax);
     postToOutput([this, device, format, rate, channels, bufferMs, setupSeq] {
         if (setupSeq != m_local->setupSeq.load(std::memory_order_acquire))
@@ -543,6 +542,21 @@ bool AudioEngine::setupSink()
                 parked = m_local->decodeParked.load(std::memory_order_acquire);
             }
         }
+        if (!parked && !m_local->quit.load(std::memory_order_relaxed)) {
+            // 解码线程未停下就不碰环形缓冲；保持冻结，交给 GUI 线程稍后重试。
+            qWarning() << "[audio] 解码线程未停下，保持冻结并稍后重试";
+            QMetaObject::invokeMethod(this, [this] {
+                if (!m_local || m_local->quit.load(std::memory_order_relaxed)
+                    || !m_local->audioFrozen.load(std::memory_order_acquire))
+                    return;
+                QTimer::singleShot(100, this, [this] {
+                    if (m_local && m_local->audioFrozen.load(std::memory_order_acquire)
+                        && !m_local->quit.load(std::memory_order_relaxed))
+                        reconfigureOutput();
+                });
+            }, Qt::QueuedConnection);
+            return;
+        }
         m_local->decoder.clearAbort();
         m_local->decodeActive.store(false, std::memory_order_relaxed);
 
@@ -565,8 +579,7 @@ bool AudioEngine::setupSink()
         m_local->audioFrozen.store(false, std::memory_order_release);
 
         m_local->sink = new QAudioSink(device, m_local->format);
-        // 拉模式使用应用侧输出缓冲（0.8.1 的 10~100ms 量级）。缓冲过大会让引擎提前把数据计为已播放，
-        // 歌词/进度与真正出声错位，歌曲尾部也会被提前切走。
+        // 应用侧输出缓冲（10~100ms）；过大会让位置/尾部提前，与真正出声错位。
         m_local->sink->setBufferSize(qMax<qsizetype>(
             m_local->format.bytesForDuration(bufferMs * 1000),
             m_local->format.bytesForFrames(kMinBufferFrames)));
@@ -841,6 +854,11 @@ void AudioEngine::beginLoading()
 {
     if (!m_local)
         return;
+    m_local->sourceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    if (m_local->opening.load(std::memory_order_acquire) || m_local->decoder.hasFeedingProbe())
+        m_local->decoder.abort();
+    m_local->decodeActive.store(false, std::memory_order_relaxed);
+    m_local->seekRequest.store(-1, std::memory_order_relaxed);
     m_local->wantPlay.store(false, std::memory_order_release);
     m_local->placeholder.store(true, std::memory_order_release);
     setLoaded(false);
@@ -898,6 +916,8 @@ void AudioEngine::reconcile()
             && m_local->openRetries++ < 3)
             ensureOpen();
     } else {
+        if (m_mediaStatus == EndOfMedia || m_mediaStatus == InvalidMedia)
+            return;
         m_local->reconcileTicks = 0;
         const bool stalled = m_playbackState != PlayingState
                              || (!m_local->sinkRunning.load(std::memory_order_acquire)
@@ -1004,6 +1024,7 @@ void AudioEngine::setPosition(qint64 ms)
     const qint64 target = qMax<qint64>(0, bound);
 
     const bool canSeek = m_local->decodeActive.load(std::memory_order_relaxed)
+                         || m_local->opening.load(std::memory_order_acquire)
                          || m_local->openRequest.load(std::memory_order_relaxed);
     m_local->pendingSeekMs.store(canSeek ? target : -1, std::memory_order_release);
     m_positionMs.store(target, std::memory_order_relaxed);
@@ -1020,6 +1041,7 @@ void AudioEngine::requestSeek(qint64 ms)
     if (!m_local)
         return;
     if (!m_local->decodeActive.load(std::memory_order_relaxed)
+        && !m_local->opening.load(std::memory_order_acquire)
         && !m_local->openRequest.load(std::memory_order_relaxed)) {
         m_local->seekRequest.store(-1, std::memory_order_relaxed);
         return;
@@ -1097,8 +1119,6 @@ void AudioEngine::setPlaybackRate(qreal rate)
         return;
     m_playbackRate = clamped;
     m_local->rateMilli.store(int(std::lround(clamped * 1000.0)), std::memory_order_relaxed);
-    m_local->stretchSpeedMilli.store(m_local->rateMilli.load(std::memory_order_relaxed),
-                                     std::memory_order_relaxed);
     emit playbackRateChanged();
     emit outputFormatChanged();
 
@@ -1435,6 +1455,7 @@ void AudioEngine::pollState()
     }
 
     if (m_local->drained.exchange(false, std::memory_order_relaxed)) {
+        m_local->wantPlay.store(false, std::memory_order_release);
         setPlaybackState(StoppedState);
         if (m_durationMs > 0)
             m_positionMs.store(m_durationMs, std::memory_order_relaxed);
@@ -1483,7 +1504,7 @@ void AudioEngine::applyPendingParams()
                                p.rgMode, p.rgPreampDb, p.rgPreventClip,
                                m_rgPeak.load(std::memory_order_relaxed));
     m_local->dsp.setBypass(!p.masterEnabled);
-    m_local->dsp.setLimiter(p.limiter, std::pow(10.0, threshold / 20.0));
+    m_local->dsp.setLimiter(p.limiter, threshold);
 }
 
 qint64 AudioEngine::render(char *data, qint64 maxlen)
@@ -1535,7 +1556,7 @@ qint64 AudioEngine::render(char *data, qint64 maxlen)
                               m_local->fadeFrames.load(std::memory_order_relaxed));
     }
 
-    const int speedMilli = m_local->stretchSpeedMilli.load(std::memory_order_relaxed);
+    const int speedMilli = m_local->rateMilli.load(std::memory_order_relaxed);
     const int pitchMilli = m_local->pitchMilli.load(std::memory_order_relaxed);
     const bool speedChanged = speedMilli != 1000;
     const bool pitchChanged = pitchMilli != 1000;
@@ -1698,6 +1719,7 @@ void AudioEngine::decodeLoop()
         const bool openManual = m_local->openRequest.exchange(false, std::memory_order_relaxed);
         const bool openNext = m_local->advanceToNextRequest.exchange(false, std::memory_order_acq_rel);
         if (openManual || openNext) {
+            m_local->opening.store(true, std::memory_order_release);
             QUrl url;
             QVariantMap headers;
             int epoch = 0;
@@ -1728,6 +1750,7 @@ void AudioEngine::decodeLoop()
                 if (url.isEmpty()) {
                     m_local->autoSwitchPending.store(false, std::memory_order_release);
                     m_local->drained.store(true, std::memory_order_relaxed);
+                    m_local->opening.store(false, std::memory_order_release);
                     continue;
                 }
                 m_local->advancePending.store(true, std::memory_order_release);
@@ -1743,7 +1766,6 @@ void AudioEngine::decodeLoop()
             QByteArray headerText;
             for (auto it = headers.cbegin(); it != headers.cend(); ++it)
                 headerText += it.key().toUtf8() + ": " + it.value().toString().toUtf8() + "\r\n";
-            m_local->opening.store(true, std::memory_order_release);
             m_local->decoder.clearAbort();
             // 渐进式下载提示随 open 请求携带：每次 open 前都显式应用（未设提示的源为 0/0/空探针，
             // 与现状一致）；open 被输出重建打断而重试时提示仍在（下次 setSource 才覆盖）
@@ -1756,9 +1778,9 @@ void AudioEngine::decodeLoop()
             }
             const bool ok = !url.isEmpty()
                             && m_local->decoder.open(toSourceUrl(url), &error, headerText);
-            m_local->opening.store(false, std::memory_order_release);
             const bool autoSwitch = m_local->autoSwitchPending.exchange(false, std::memory_order_acq_rel);
             if (!ok) {
+                m_local->opening.store(false, std::memory_order_release);
                 if (m_local->audioFrozen.load(std::memory_order_acquire)) {
                     // 这次失败是冻结/重建输出期间的打断造成的：解冻后用同一请求重试，
                     // 不要当成播放错误
@@ -1775,6 +1797,11 @@ void AudioEngine::decodeLoop()
                 }, Qt::QueuedConnection);
                 continue;
             }
+            if (epoch != m_local->sourceEpoch.load(std::memory_order_acquire)) {
+                m_local->opening.store(false, std::memory_order_release);
+                m_local->decodeActive.store(false, std::memory_order_relaxed);
+                continue;
+            }
 
             const FfmpegDecoder::Meta meta = m_local->decoder.meta();
             const int producerChannels = qMax(1, m_outChannels.load(std::memory_order_relaxed));
@@ -1784,6 +1811,7 @@ void AudioEngine::decodeLoop()
             m_local->decodeEof.store(false, std::memory_order_relaxed);
             m_local->drained.store(false, std::memory_order_relaxed);
             m_local->decodeActive.store(true, std::memory_order_relaxed);
+            m_local->opening.store(false, std::memory_order_release);
             QMetaObject::invokeMethod(this, [this, meta, epoch] { applyMeta(meta, epoch); },
                                       Qt::QueuedConnection);
             continue;
@@ -2154,7 +2182,6 @@ QCborMap AudioEngine::buildStatePayload() const
     m.insert(QStringLiteral("pitchSemitones"), double(m_pitchSemitones));
     m.insert(QStringLiteral("decodeSampleRate"), decodeSampleRate());
     m.insert(QStringLiteral("outputFormatName"), outputFormatName());
-    m.insert(QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch());
     return m;
 }
 
@@ -2162,10 +2189,6 @@ QCborMap AudioEngine::buildPositionTickPayload() const
 {
     QCborMap m;
     m.insert(QStringLiteral("position"), position());
-    m.insert(QStringLiteral("duration"), m_durationMs);
-    m.insert(QStringLiteral("playbackRate"), double(m_playbackRate));
-    m.insert(QStringLiteral("playing"), playing());
-    m.insert(QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch());
     return m;
 }
 

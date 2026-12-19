@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 实现说明见 RecordingKeyCapture.h。
 #include "RecordingKeyCapture.h"
 
@@ -39,11 +38,8 @@ public:
         const MSG *msg = static_cast<MSG *>(message);
         if (!msg)
             return false;
-        // Qt 个别调用路径会向过滤器传空 result 指针（QWK 的 WindowsNativeEventFilter 注释
-        // 记载了同一现象并做了同款防御），对空 result 只吞键/上报、不回写。
-        // Alt 按住时 Space 的 keydown 必为 WM_SYSKEYDOWN；吞键不设 KF_REPEAT 门槛（按住
-        // 不放时 OS 连发重复帧，放行会漏给 QWK/原生菜单——仅组合已全局注册时 OS 才代吃），
-        // 仅非重复帧上报键位
+        // Qt 可能传空 result：只吞键/上报，不回写。Alt 按住时 Space 必为 WM_SYSKEYDOWN；
+        // 不设 KF_REPEAT 门槛（放行重复帧会漏给 QWK/原生菜单），仅非重复帧上报键位。
         if (msg->message == WM_SYSKEYDOWN && msg->wParam == VK_SPACE
             && (::GetKeyState(VK_MENU) < 0)) {
             if (!(msg->lParam & KF_REPEAT)) {

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "StreamCacheManager.h"
 
 #include <QDebug>
@@ -58,6 +57,28 @@ QString extensionFor(const QUrl &url)
     if (ext.isEmpty() || ext == QLatin1String("part"))
         return QStringLiteral("bin");
     return ext;
+}
+
+bool isManagedCacheName(const QString &name)
+{
+    if (name.size() < 43 || name.at(40) != QLatin1Char('.'))
+        return false;
+    for (int i = 0; i < 40; ++i) {
+        const QChar c = name.at(i);
+        if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9'))
+              || (c >= QLatin1Char('a') && c <= QLatin1Char('f'))))
+            return false;
+    }
+    const QString ext = name.mid(41);
+    if (ext.isEmpty() || ext.size() > 8)
+        return false;
+    if (ext == QLatin1String("part"))
+        return true;
+    for (const QChar c : ext) {
+        if (c.unicode() > 127 || !c.isLetterOrNumber())
+            return false;
+    }
+    return true;
 }
 
 struct CachePaths {
@@ -420,20 +441,19 @@ void StreamCacheSession::onFetchFinished()
     if (m_stopped || m_failed)
         return;   // 归还 / 失败时掐断的残余回调
     if (error != QNetworkReply::NoError) {
-        handleFetchFailure(error, status, reason);
+        handleFetchFailure(status, reason);
         return;
     }
     if (m_totalBytes > 0 && m_bytes != m_totalBytes) {
-        handleFetchFailure(QNetworkReply::RemoteHostClosedError, status,
+        handleFetchFailure(status,
                            QStringLiteral("下载不完整（%1/%2）").arg(m_bytes).arg(m_totalBytes));
         return;
     }
     finishDownload();
 }
 
-void StreamCacheSession::handleFetchFailure(int networkError, int httpStatus, const QString &reason)
+void StreamCacheSession::handleFetchFailure(int httpStatus, const QString &reason)
 {
-    Q_UNUSED(networkError)
     // 已起播的会话遇到临时性故障（断连 / 超时 / 5xx / 不完整）：从 .part 现状续传，有限次退避重试；
     // 重试间隔里 isFeeding() 保持 true，解码器在前沿等数据而不是报错。
     // 4xx（地址过期 / 无权限）与尚未起播的会话不重试：直接 failed，调用方回退直连。
@@ -484,6 +504,8 @@ void StreamCacheSession::failSession(const QString &reason)
     qWarning() << "[stream-cache] 下载失败:" << reason << m_url.toString(QUrl::FullyEncoded);
     emit progressed();   // feeding → false
     emit failed(reason);
+    if (m_refCount == 0)
+        deleteLater();
 }
 
 // .part → <key>.<ext>；目标已存在（陈旧缓存）先删。失败不删数据。
@@ -614,21 +636,27 @@ StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMa
     }
 
     const QString key = cacheKeyFor(url, cacheKey);
-    if (auto it = m_sessions.constFind(key); it != m_sessions.cend()) {
+    if (auto it = m_sessions.find(key); it != m_sessions.end()) {
         StreamCacheSession *session = it.value();
-        ++session->m_refCount;
         if (session->m_complete.load() && !session->m_finalized)
             session->tryFinalize();   // 归还时被解码器占着没改成名的，趁这次补上
-        // 新接入方可能错过历史信号：按 queued 补发，等调用方 connect 完再送达
-        if (session->m_readyEmitted)
-            QMetaObject::invokeMethod(session, [session] { emit session->ready(); },
-                                      Qt::QueuedConnection);
-        if (session->m_complete.load())
-            QMetaObject::invokeMethod(session, [session] { emit session->completed(); },
-                                      Qt::QueuedConnection);
-        if (session->m_stopped.load())
-            session->resumeAfterRelease();   // 归还时被暂停的会话：从当前阶段继续
-        return session;
+        if (session->m_refCount == 0 && session->m_complete.load()
+            && !QFileInfo::exists(session->m_localPath)) {
+            m_sessions.erase(it);
+            session->deleteLater();   // clearCache / LRU 已删掉缓存文件，丢弃过期会话
+        } else {
+            ++session->m_refCount;
+            // 新接入方可能错过历史信号：按 queued 补发，等调用方 connect 完再送达
+            if (session->m_readyEmitted)
+                QMetaObject::invokeMethod(session, [session] { emit session->ready(); },
+                                          Qt::QueuedConnection);
+            if (session->m_complete.load())
+                QMetaObject::invokeMethod(session, [session] { emit session->completed(); },
+                                          Qt::QueuedConnection);
+            if (session->m_stopped.load())
+                session->resumeAfterRelease();   // 归还时被暂停的会话：从当前阶段继续
+            return session;
+        }
     }
 
     const CachePaths paths = pathsFor(m_cacheDir, url, key);
@@ -669,6 +697,8 @@ void StreamCacheManager::release(StreamCacheSession *s)
         return;
     s->handleReleased();
     onSessionSettled();
+    if (m_sessions.value(s->m_key) != s)
+        s->deleteLater();
 }
 
 void StreamCacheManager::discard(StreamCacheSession *s)
@@ -687,6 +717,7 @@ void StreamCacheManager::discard(StreamCacheSession *s)
     QFile::remove(s->m_partPath);
     QFile::remove(s->m_finalPath);
     onSessionSettled();
+    s->deleteLater();
 }
 
 qint64 StreamCacheManager::cacheUsageBytes() const
@@ -694,8 +725,11 @@ qint64 StreamCacheManager::cacheUsageBytes() const
     const QDir dir(m_cacheDir);
     qint64 total = 0;
     const QFileInfoList files = dir.entryInfoList(QDir::Files);
-    for (const QFileInfo &fi : files)
+    for (const QFileInfo &fi : files) {
+        if (!isManagedCacheName(fi.fileName()))
+            continue;
         total += fi.size();
+    }
     return total;
 }
 
@@ -708,6 +742,8 @@ void StreamCacheManager::clearCache()
     const QFileInfoList files = dir.entryInfoList(QDir::Files);
     for (const QFileInfo &fi : files) {
         const QString path = fi.absoluteFilePath();
+        if (!isManagedCacheName(fi.fileName()))
+            continue;
         if (protect.contains(path)) {
             // 活跃会话还占着：登记延迟删除，等引用归零 / 网络停止后补删
             m_deferredDeletes.insert(path);
@@ -750,11 +786,19 @@ void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
     QSet<QString> protect = protectedSessionPaths();
     protect.unite(extraProtected);
 
-    QMultiMap<qint64, QFileInfo> byMtime;   // key = mtime，老在前
-    qint64 total = 0;
     const QFileInfoList files = dir.entryInfoList(QDir::Files);
+    qint64 total = 0;
     for (const QFileInfo &fi : files) {
-        total += fi.size();
+        if (isManagedCacheName(fi.fileName()))
+            total += fi.size();
+    }
+    if (total <= m_limitBytes)
+        return;
+
+    QMultiMap<qint64, QFileInfo> byMtime;   // key = mtime，老在前
+    for (const QFileInfo &fi : files) {
+        if (!isManagedCacheName(fi.fileName()))
+            continue;
         const QString path = fi.absoluteFilePath();
         if (!path.endsWith(QLatin1String(".part")) && !protect.contains(path))
             byMtime.insert(fi.lastModified().toMSecsSinceEpoch(), fi);

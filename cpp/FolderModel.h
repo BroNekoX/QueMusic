@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 歌单/歌曲模型：SQL 走 DbService，TAG 解析结果写回 songs 表。
 #ifndef FOLDERMODEL_H
 #define FOLDERMODEL_H

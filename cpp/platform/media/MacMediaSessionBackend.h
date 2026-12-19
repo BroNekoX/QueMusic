@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // macOS：Now Playing，控制中心与媒体键都走这里。
 #pragma once
 

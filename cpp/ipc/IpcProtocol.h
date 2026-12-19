@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 进程间通信协议定义：命名规则、长度前缀 CBOR 分帧、信封构造与方法/事件契约常量。
 #pragma once
 
@@ -72,7 +71,6 @@ inline constexpr QLatin1StringView PlaybackArmSleep("playback.armSleep");
 inline constexpr QLatin1StringView PlaybackStopSleep("playback.stopSleep");
 inline constexpr QLatin1StringView PlaybackSaveQueue("playback.saveQueue");
 inline constexpr QLatin1StringView PlaybackClearHistory("playback.clearHistory");
-inline constexpr QLatin1StringView PlaybackCoverCacheOp("playback.coverCacheOp");
 // 在线流缓存管理：payload {action:"usage"} → {usageBytes:qint64}；{action:"clear"} → {ok:true}
 inline constexpr QLatin1StringView StreamCacheManage("playback.streamCacheManage");
 
@@ -110,7 +108,6 @@ inline constexpr QLatin1StringView DownloadSetDownloadPath("download.setDownload
 inline constexpr QLatin1StringView AccountReload("account.reload");
 inline constexpr QLatin1StringView WebDavSync("webdav.sync");
 inline constexpr QLatin1StringView ConfigSet("config.set");
-inline constexpr QLatin1StringView ConfigBatchSet("config.batchSet");
 } // namespace IpcMethod
 
 namespace IpcEvent {

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #ifndef GETWAVE_H
 #define GETWAVE_H
 
@@ -96,6 +95,7 @@ private:
     uint64_t            m_lastShmWritePos = 0;
     QElapsedTimer       m_lastShmActivityTimer;
     QElapsedTimer       m_shmRetryTimer;
+    QElapsedTimer       m_spectrumClock;
 
     // 频谱结果只在 GUI 线程读写（音频线程经 m_ring 单向投递），因此无需加锁
     QList<qreal>        m_spectrumData;

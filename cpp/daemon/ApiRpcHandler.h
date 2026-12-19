@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // Daemon 侧在线 API / 下载 / 账号 / WebDAV / 配置 / 媒体控制 RPC 分发与事件广播处理器。
 #pragma once
 

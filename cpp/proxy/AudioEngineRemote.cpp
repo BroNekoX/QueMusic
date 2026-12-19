@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "AudioEngineRemote.h"
 
 #include "audio/AudioDsp.h"
@@ -357,57 +356,10 @@ void AudioEngineRemote::applyPositionTick(const QCborMap &payload)
     if (!m_engine)
         return;
 
-    bool durationDirty = false;
-    bool rateDirty = false;
-    bool stateDirty = false;
-    bool playingDirty = false;
-
-    if (payload.contains(QStringLiteral("duration"))) {
-        const qint64 newDur = qMax<qint64>(0, payload.value(QStringLiteral("duration")).toInteger(0));
-        if (m_engine->m_durationMs != newDur) {
-            m_engine->m_durationMs = newDur;
-            durationDirty = true;
-        }
-    }
-
-    if (payload.contains(QStringLiteral("playbackRate"))) {
-        const qreal newRate = qBound(0.25, payload.value(QStringLiteral("playbackRate")).toDouble(1.0), 4.0);
-        if (!doubleEqual(m_engine->m_playbackRate, newRate)) {
-            m_engine->m_playbackRate = newRate;
-            rateDirty = true;
-        }
-    }
-
-    if (payload.contains(QStringLiteral("playing"))) {
-        const bool isPlaying = payload.value(QStringLiteral("playing")).toBool(false);
-        const AudioEngine::PlaybackState oldState = m_engine->m_playbackState;
-        AudioEngine::PlaybackState newState = oldState;
-        if (isPlaying)
-            newState = AudioEngine::PlayingState;
-        else if (oldState == AudioEngine::PlayingState)
-            newState = AudioEngine::PausedState;
-
-        if (newState != oldState) {
-            m_engine->m_playbackState = newState;
-            stateDirty = true;
-            playingDirty = ((oldState == AudioEngine::PlayingState) != (newState == AudioEngine::PlayingState));
-        }
-    }
-
     const qint64 newPos = payload.value(QStringLiteral("position")).toInteger(m_anchorPosMs);
     updateAnchor(newPos);
     m_lastEmittedPosMs = m_anchorPosMs;
-
     syncInterpTimer();
-
-    if (durationDirty)
-        emit m_engine->durationChanged();
-    if (rateDirty)
-        emit m_engine->playbackRateChanged();
-    if (stateDirty)
-        emit m_engine->playbackStateChanged();
-    if (playingDirty)
-        emit m_engine->playingChanged();
     emit m_engine->positionChanged();
 }
 

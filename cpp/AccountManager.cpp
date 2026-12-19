@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "AccountManager.h"
 
 #include "../api/ApiHttp.h"
@@ -69,7 +68,7 @@ AccountManager::AccountManager(QObject *parent)
     const QString dataDir = DbService::dataDir();
     m_configPath = dataDir + QStringLiteral("/Account.ini");
     if (!QFile::exists(m_configPath)) {
-        // 旧版本写在 exe 目录，上一版曾写在 ConfigLocation，两者都迁移一次
+        // 旧版本可能写在 exe 目录或 ConfigLocation，迁移一次。
         const QStringList legacy{
             QCoreApplication::applicationDirPath() + QStringLiteral("/Account.ini"),
             QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
@@ -144,21 +143,19 @@ void AccountManager::writeNeteaseCookiesToJar(const QString &cookie)
 }
 
 // 持久化 deviceId：SDK 默认每进程随机生成，服务端会判「反复换设备」触发风控
-QString AccountManager::ensureNeteaseDeviceId()
+QString AccountManager::ensureNeteaseDeviceId(SettingsFile &s)
 {
     if (!m_neteaseDeviceId.isEmpty())
         return m_neteaseDeviceId;
 
-    SettingsFile s(m_configPath);
     m_neteaseDeviceId = s.value(QStringLiteral("Netease"), QStringLiteral("deviceId")).toString().trimmed();
 
     if (m_neteaseDeviceId.isEmpty()) {
         static const QString hex = QStringLiteral("0123456789ABCDEF");
         for (int i = 0; i < 52; ++i) // 与 SDK 生成格式一致（52 位大写 hex）
             m_neteaseDeviceId.append(hex.at(QRandomGenerator::global()->bounded(hex.size())));
-        SettingsFile w(m_configPath);
-        w.setValue(QStringLiteral("Netease"), QStringLiteral("deviceId"), m_neteaseDeviceId);
-        w.sync();
+        s.setValue(QStringLiteral("Netease"), QStringLiteral("deviceId"), m_neteaseDeviceId);
+        s.sync();
     }
     return m_neteaseDeviceId;
 }
@@ -869,11 +866,9 @@ void AccountManager::persistKugou()
     notifyCredentialsPersisted();
 }
 
-void AccountManager::loadNetease()
+void AccountManager::loadNetease(SettingsFile &s)
 {
-    ensureNeteaseDeviceId(); // 身份先就绪，下面给 cookie 补 deviceId/os=pc
-
-    SettingsFile s(m_configPath);
+    ensureNeteaseDeviceId(s); // 身份先就绪，下面给 cookie 补 deviceId/os=pc
     m_neteaseAnonymousToken = s.value(QStringLiteral("Netease"), QStringLiteral("anonymousToken")).toString().trimmed();
     m_neteaseCookie = s.value(QStringLiteral("Netease"), QStringLiteral("cookie")).toString();
     m_neteaseNickname = s.value(QStringLiteral("Netease"), QStringLiteral("nickname")).toString();
@@ -901,9 +896,8 @@ void AccountManager::loadNetease()
         verifyNeteaseLogin();
 }
 
-void AccountManager::loadKugou()
+void AccountManager::loadKugou(SettingsFile &s)
 {
-    SettingsFile s(m_configPath);
     m_kugouCookie = s.value(QStringLiteral("Kugou"), QStringLiteral("cookie")).toString();
     m_kugouNickname = s.value(QStringLiteral("Kugou"), QStringLiteral("nickname")).toString();
     m_kugouAvatar = s.value(QStringLiteral("Kugou"), QStringLiteral("avatar")).toString();
@@ -1197,9 +1191,8 @@ void AccountManager::persistApple()
     notifyCredentialsPersisted();
 }
 
-void AccountManager::loadSpotify()
+void AccountManager::loadSpotify(SettingsFile &s)
 {
-    SettingsFile s(m_configPath);
     m_spotifyCookie = s.value("Spotify", "cookie").toString();
     m_spotifyToken = s.value("Spotify", "token").toString();
     m_spotifyNickname = s.value("Spotify", "nickname").toString();
@@ -1216,9 +1209,8 @@ void AccountManager::loadSpotify()
     }
 }
 
-void AccountManager::loadApple()
+void AccountManager::loadApple(SettingsFile &s)
 {
-    SettingsFile s(m_configPath);
     m_appleUserToken = s.value("AppleMusic", "userToken").toString();
     m_appleDeveloperToken = s.value("AppleMusic", "developerToken").toString();
     m_appleNickname = s.value("AppleMusic", "nickname").toString();
@@ -1396,9 +1388,8 @@ void AccountManager::persistBilibili()
     notifyCredentialsPersisted();
 }
 
-void AccountManager::loadBilibili()
+void AccountManager::loadBilibili(SettingsFile &s)
 {
-    SettingsFile s(m_configPath);
     m_bilibiliCookie = s.value("Bilibili", "cookie").toString();
     m_bilibiliNickname = s.value("Bilibili", "nickname").toString();
     m_bilibiliAvatar = s.value("Bilibili", "avatar").toString();
@@ -1567,9 +1558,8 @@ void AccountManager::persistQQ()
     notifyCredentialsPersisted();
 }
 
-void AccountManager::loadQQ()
+void AccountManager::loadQQ(SettingsFile &s)
 {
-    SettingsFile s(m_configPath);
     m_qqCookie = s.value("QQMusic", "cookie").toString();
     m_qqNickname = s.value("QQMusic", "nickname").toString();
     m_qqAvatar = s.value("QQMusic", "avatar").toString();
@@ -1584,12 +1574,13 @@ void AccountManager::loadQQ()
 
 void AccountManager::loadPersisted()
 {
-    loadNetease();
-    loadKugou();
-    loadSpotify();
-    loadApple();
-    loadBilibili();
-    loadQQ();
+    SettingsFile s(m_configPath);
+    loadNetease(s);
+    loadKugou(s);
+    loadSpotify(s);
+    loadApple(s);
+    loadBilibili(s);
+    loadQQ(s);
     qInfo().noquote() << QStringLiteral("[account] 恢复登录态 网易云:%1 酷狗:%2 哔哩:%3 QQ:%4 Spotify:%5")
                              .arg(m_neteaseLoggedIn ? QStringLiteral("是") : QStringLiteral("否"))
                              .arg(m_kugouLoggedIn ? QStringLiteral("是") : QStringLiteral("否"))

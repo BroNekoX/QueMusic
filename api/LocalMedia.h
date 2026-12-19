@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 本地媒体文件（TagLib）：读标签 / 音频信息 / 歌词文本，写标签与封面。
 // 与在线音源完全解耦，异步接口通过信号回到 QML 线程。
 

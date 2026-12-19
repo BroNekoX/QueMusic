@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // Windows 前台激活辅助：托盘点击/全局快捷键/媒体键的唤起请求经 daemon 进程转发，
 // 前台资格落在 daemon，UI 进程直接 SetForegroundWindow 会被系统拒绝（表现为主
 // 窗口留在底层、任务栏图标闪烁）。activateWindow() 先常规激活，仍非前台时以

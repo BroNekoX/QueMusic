@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "PlaybackRpcHandler.h"
 
 #include "QueueModel.h"
@@ -137,6 +136,8 @@ PlaybackRpcHandler::PlaybackRpcHandler(Playback *playback,
     if (m_server) {
         connect(m_server, &IpcServer::clientDisconnected,
                 this, &PlaybackRpcHandler::onClientDisconnected);
+        connect(m_server, &IpcServer::clientConnected,
+                this, &PlaybackRpcHandler::syncPositionTimer);
         connect(m_server, &IpcServer::requestReceived,
                 this, &PlaybackRpcHandler::onRequestReceived);
     }
@@ -370,12 +371,14 @@ void PlaybackRpcHandler::sendSnapshots(QLocalSocket *client)
         m_server->sendEvent(client, IpcEvent::AudioSnapshot, m_engine->buildSnapshot());
     if (m_playback)
         m_server->sendEvent(client, IpcEvent::PlaybackSnapshot, m_playback->buildSnapshot());
+    syncPositionTimer();
 }
 
 void PlaybackRpcHandler::onClientDisconnected(QLocalSocket *client)
 {
     if (m_spectrumSubs.remove(client) > 0)
         syncSpectrumSink();
+    syncPositionTimer();
 }
 
 void PlaybackRpcHandler::onRequestReceived(QLocalSocket *client, qint64 id,
@@ -527,29 +530,6 @@ bool PlaybackRpcHandler::handlePlaybackRequest(QLocalSocket *client, qint64 id,
     if (method == IpcMethod::PlaybackClearHistory) {
         m_playback->clearHistory();
         respondOk(client, id);
-        return true;
-    }
-    if (method == IpcMethod::PlaybackCoverCacheOp) {
-        CoverHelper *cover = m_playback->coverHelper();
-        if (!cover) {
-            respondError(client, id, QStringLiteral("CoverHelper unavailable"));
-            return true;
-        }
-        const QString op = params.contains(QStringLiteral("op"))
-                               ? params.value(QStringLiteral("op")).toString()
-                               : params.value(QStringLiteral("action")).toString();
-        if (op == QLatin1String("clear") || op == QLatin1String("clearCache")) {
-            cover->clearCache();
-            respondOk(client, id);
-        } else if (op == QLatin1String("prune") || op == QLatin1String("pruneCache")) {
-            cover->pruneCache(int(params.value(QStringLiteral("maxMB")).toInteger(0)));
-            respondOk(client, id);
-        } else if (op == QLatin1String("setCacheDir")) {
-            cover->setCacheDir(params.value(QStringLiteral("path")).toString());
-            respondOk(client, id);
-        } else {
-            respondError(client, id, QStringLiteral("Unknown cover cache op: ") + op);
-        }
         return true;
     }
     if (method == IpcMethod::StreamCacheManage) {
@@ -851,7 +831,7 @@ void PlaybackRpcHandler::flushPlaybackBroadcast()
 
 void PlaybackRpcHandler::syncPositionTimer()
 {
-    if (m_shutdown || !m_engine) {
+    if (m_shutdown || !m_engine || !m_server || m_server->clientCount() == 0) {
         m_positionTimer.stop();
         return;
     }

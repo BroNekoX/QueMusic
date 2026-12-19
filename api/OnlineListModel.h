@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 列式 OnlineListModel：行内单元格连续存放，data() 是一次下标访问，
 // 且行尾整段空列不占内存（一首歌通常只填一半 role）。
 

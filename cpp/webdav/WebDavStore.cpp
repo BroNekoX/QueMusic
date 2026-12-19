@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 #include "WebDavStore.h"
 #include "WebDavClient.h"
 #include "AppSettings.h"

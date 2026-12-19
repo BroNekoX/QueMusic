@@ -165,9 +165,7 @@ void DesktopMiniPlayerWindow::applyPalette(const DesktopWidgetPalette &palette)
     update();
 }
 
-// ---------------------------------------------------------------------------
 // 布局几何
-// ---------------------------------------------------------------------------
 bool DesktopMiniPlayerWindow::isSmallMode() const
 {
     return height() < 132;
@@ -252,9 +250,7 @@ bool DesktopMiniPlayerWindow::resizeEdgesAt(const QPoint &pos, Qt::Edges *edgesO
     return edges != Qt::Edges();
 }
 
-// ---------------------------------------------------------------------------
 // 关闭 / 按钮 / 进度条行为
-// ---------------------------------------------------------------------------
 void DesktopMiniPlayerWindow::requestClose()
 {
     if (Config *config = Config::instance(); config && config->desktopMiniPlayerOn())
@@ -328,9 +324,7 @@ void DesktopMiniPlayerWindow::seekToPixel(int x)
     }
 }
 
-// ---------------------------------------------------------------------------
 // 封面加载与 DPR 对齐圆角缓存
-// ---------------------------------------------------------------------------
 void DesktopMiniPlayerWindow::invalidateCoverCache()
 {
     m_coverCache = QImage();
@@ -338,9 +332,7 @@ void DesktopMiniPlayerWindow::invalidateCoverCache()
     m_coverCacheDpr = 0.0;
 }
 
-// ---------------------------------------------------------------------------
 // 窗口几何持久化（DesktopWidgets 组：miniX/miniY/miniW/miniH）
-// ---------------------------------------------------------------------------
 void DesktopMiniPlayerWindow::restoreWidgetGeometry()
 {
     constexpr int kUnset = std::numeric_limits<int>::min();
@@ -524,9 +516,7 @@ QFont DesktopMiniPlayerWindow::iconFont(int pixelSize) const
     return f;
 }
 
-// ---------------------------------------------------------------------------
 // 绘制（全部配色来自 m_palette，实时跟随主题）
-// ---------------------------------------------------------------------------
 void DesktopMiniPlayerWindow::paintEvent(QPaintEvent *)
 {
     if (!m_playback)
@@ -664,9 +654,7 @@ void DesktopMiniPlayerWindow::paintEvent(QPaintEvent *)
     painter.drawText(closeRect, Qt::AlignCenter, QStringLiteral("\uF025"));
 }
 
-// ---------------------------------------------------------------------------
 // 交互：缩放热区 > 控制按钮 > 进度条 > 全卡片拖动
-// ---------------------------------------------------------------------------
 void DesktopMiniPlayerWindow::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton)

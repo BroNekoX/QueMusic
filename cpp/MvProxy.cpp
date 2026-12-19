@@ -135,6 +135,13 @@ void MvProxy::handleRequest(QTcpSocket *socket, const QByteArray &request)
                 if (!canWrite())
                     return;
                 if (!*started) {
+                    if (reply->error() != QNetworkReply::NoError) {
+                        sendSimple(socket,
+                                   reply->error() == QNetworkReply::TimeoutError
+                                       ? "504 Gateway Timeout" : "502 Bad Gateway",
+                                   reply->errorString().toUtf8());
+                        return;
+                    }
                     sendHead(socket, reply);
                     *started = true;
                 }
