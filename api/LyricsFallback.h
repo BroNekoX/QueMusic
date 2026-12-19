@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // LRCLIB 歌词兜底：给没有原生歌词接口的音源（Spotify / Apple Music）按「歌手 + 曲名」反查。
 
 #ifndef LYRICSFALLBACK_H

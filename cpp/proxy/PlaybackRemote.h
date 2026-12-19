@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // UiClient 侧 Playback 远程同步与控制代理：订阅 Daemon 播放状态事件并转发播放控制命令。
 #pragma once
 

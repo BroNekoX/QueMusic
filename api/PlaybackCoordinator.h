@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 播放地址 / 歌词 / 下载元数据链路；通过信号向宿主发请求。
 
 #ifndef PLAYBACKCOORDINATOR_H

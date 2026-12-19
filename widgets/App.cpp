@@ -7,6 +7,7 @@
 #include "Favorites.h"
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
+#include "MediaTypes.h"
 #include "platform/hotkeys/GlobalShortcutManager.h"
 #include "platform/media/MediaSession.h"
 #include "Style.h"
@@ -34,18 +35,6 @@
 
 namespace {
 App *s_instance = nullptr;
-
-const QStringList &audioExtensions()
-{
-    static const QStringList extensions = {
-        QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("wav"),
-        QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("ogg"),
-        QStringLiteral("oga"), QStringLiteral("opus"), QStringLiteral("ape"),
-        QStringLiteral("wma"), QStringLiteral("aiff"), QStringLiteral("aif"),
-        QStringLiteral("mka")
-    };
-    return extensions;
-}
 }
 
 App *App::create(QQmlEngine *engine, QJSEngine *)
@@ -66,11 +55,7 @@ App *App::instance()
 App::App(QQmlEngine *engine)
     : QObject(engine)
     , m_engine(engine)
-    , m_component(new QQmlComponent(engine, QUrl(QStringLiteral("qrc:/QueMusic/main.qml")), this))
 {
-    if (m_component->isError())
-        qWarning() << "[App] main.qml:" << m_component->errors();
-
     if (isUiClient()) {
         connect(IpcClient::instance(), &IpcClient::eventReceived, this, &App::onIpcEvent);
         connect(IpcClient::instance(), &IpcClient::disconnected, this, [this] {
@@ -102,12 +87,8 @@ App::App(QQmlEngine *engine)
     }
 
 #if defined(Q_OS_MACOS)
-    // macOS 原生生命周期（saypick 同款）：NSApp.delegate 换成转发代理——
-    // - 点击 Dock 图标（applicationShouldHandleReopen）恢复主窗口。Qt 默认实现
-    //   只会把"现有可见窗口"提前台；主窗口收进托盘销毁后点 Dock 无响应。
-    // - Cmd+Q / Dock 右键退出 / 系统注销（applicationShouldTerminate）转回
-    //   quit() 走优雅退出（保存窗口几何、播放队列，停播放器），而不是 Qt 默认
-    //   terminate 直接结束事件循环跳过这些保存。
+    // macOS 生命周期转发：Dock 点击恢复主窗（托盘收窗后 Qt 默认不处理）；
+    // Cmd+Q / 注销转走 quit() 的优雅退出。
     if (!MacAppLifecycle::installDelegate(
             [this] {
                 if (!m_quitting)
@@ -294,17 +275,8 @@ void App::checkAutoExitAfterFloatingClose()
         QTimer::singleShot(0, this, &App::exitUiToTray);
 }
 
-// UI 进程退出兜底（macOS）：「事件循环退出 → QML 引擎销毁 → 进程结束」链路
-// 偶发卡在销毁竞态里（低概率，实测一轮会话 8 次关窗中出现 1 次），进程会以
-// 「无窗口 Foreground」形态残留——Dock 里留下带运行圆点的图标，点击它还会
-// 经 LaunchServices 再拉起一个实例，造成双图标。两道保险让这个症状在结构上
-// 不可能出现：
-//   1) 主动把激活策略切到 Accessory：Dock 图标立刻消失，即使进程卡住也不会
-//      残留图标与圆点；
-//   2) 挂一个不依赖 Qt 事件循环的外部看门狗：4 秒后本进程若还活着（正常
-//      1 秒内退完）就强杀。UI 进程不落盘业务数据（窗口几何已在 saveWindow
-//      持久化，播放/队列状态由 Daemon 持有），强杀无副作用。
-// 看门狗先核对 pid 对应的命令行仍是 QueMusic 再杀，避免 pid 复用误伤。
+// macOS 退出兜底：先切 Accessory 去掉 Dock 图标，再用不依赖 Qt 事件循环的看门狗强杀卡死的本进程。
+// UI 不落盘业务数据（窗口几何已存，播放/队列归 Daemon），强杀安全；杀前核对 pid 命令行。
 void App::armUiExitSafetyNet()
 {
 #if defined(Q_OS_MACOS)
@@ -416,6 +388,11 @@ void App::showMainWindow()
         return;
     }
 
+    if (!m_component) {
+        m_component = new QQmlComponent(m_engine, QUrl(QStringLiteral("qrc:/QueMusic/main.qml")), this);
+        if (m_component->isError())
+            qWarning() << "[App] main.qml:" << m_component->errors();
+    }
     QObject *object = m_component->create();
     m_window = qobject_cast<QQuickWindow *>(object);
     if (!m_window) {
@@ -688,8 +665,7 @@ void App::playStartupFile()
         const QString arg = args.at(i).trimmed();
         if (arg.isEmpty() || arg.startsWith(QLatin1Char('-')))
             continue;
-        const QString suffix = QFileInfo(arg).suffix().toLower();
-        if (audioExtensions().contains(suffix)) {
+        if (MediaTypes::isAudioName(arg)) {
             file = arg;
             break;
         }

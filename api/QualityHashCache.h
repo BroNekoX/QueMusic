@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // base -> {hq,sq} 与反向表：按音质解析播放 hash，并把响应 hash 还原成 base。
 
 #ifndef QUALITYHASHCACHE_H

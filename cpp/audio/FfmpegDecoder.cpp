@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 #include "FfmpegDecoder.h"
 
 #include <QDebug>
@@ -83,11 +82,7 @@ int layoutChannels(const AVChannelLayout &layout)
 
 } // namespace
 
-// ---------------------------------------------------------------- 渐进式下载的自定义 IO
-//
-// .part 文件还在被下载线程追加时，FFmpeg 自带的 file 协议会把"当前文件尾"当成 EOF。
-// 这里把文件包成自定义 AVIOContext：读到前沿就在回调里等数据，供数探针说"下完了"之后
-// 读到文件尾才是真 EOF。上下文只被解码线程使用。
+// 自定义 AVIO：.part 仍在被追加时，读到前沿等数据；complete 后才是真 EOF。仅解码线程使用。
 
 struct GrowingFile
 {
@@ -97,10 +92,8 @@ struct GrowingFile
     std::function<void(bool)> onStall;    // 等数据状态翻转通知
     const std::atomic<bool> *abort = nullptr;
     bool stalled = false;
-    // 非 0 时 AVSEEK_SIZE 答远端全量大小。只对 ftyp 容器（mov/mp4/m4a/分片 m4s）启用：
-    // FFmpeg 拿这个值做 mov 头解析预算和 sidx 完备性判定，答前沿会把分片索引建一半，
-    // 播到索引尽头就误报文件结束。其余格式必须保持前沿语义——mp3 打开时要读文件尾找
-    // ID3v1，wav/无 Xing mp3 的时长缩放也依赖"FFmpeg 只见到前沿"的前提
+    // ftyp 容器将 AVSEEK_SIZE 答为全量大小，供 FFmpeg mov/sidx 判完整；其余格式保持前沿语义
+    // （mp3 的 ID3v1、wav 的时长推算都依赖“只见前沿”）。
     qint64 totalBytes = 0;
 };
 
@@ -168,10 +161,8 @@ int64_t growingSeek(void *opaque, int64_t offset, int whence)
 {
     auto *g = static_cast<GrowingFile *>(opaque);
     if (whence == AVSEEK_SIZE) {
-        // 实证依据（FFmpeg mov.c）：头解析预算（mov_read_header 的 atom.size）与 sidx 的
-        // 完备性判定（is_complete = sidx 覆盖长度 == avio_size）都拿这个值；答前沿会把分片索引
-        // 冻结在起播时已下载的部分（B 站 .m4s 实测 20~28s 处 AVERROR_EOF 假播完）。只在 ftyp
-        // 容器且总大小已知时启用；其余格式退回前沿，保持旧行为
+        // mov 头预算和 sidx 完备性都看 avio_size：答前沿会让分片索引提前结束（假 EOF）；
+        // 只在 ftyp 容器且总大小已知时返回 totalBytes。
         return g->totalBytes > 0 ? g->totalBytes : g->file.size();
     }
 

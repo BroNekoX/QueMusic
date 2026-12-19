@@ -49,8 +49,6 @@ QColor rgbaF(float r, float g, float b, float a)
 
 DesktopWidgetPalette loadPalette()
 {
-    qRegisterMetaType<QList<QColor>>("QList<QColor>");
-
     const QString group = QStringLiteral("Style");
     const int theme = AppSettings::get<int>(group, "theme", 0);
     int colorIndex = AppSettings::get<int>(group, "color", 0);

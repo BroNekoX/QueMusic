@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "LocalMusicScanner.h"
 
 #include "module/CoverHelper.h"
@@ -115,6 +114,8 @@ void LocalScanWorker::run()
 // worker 线程执行；分批 emit 让 UI 边收边显示
 void LocalScanWorker::search(const QString &needle, quint64 searchGeneration)
 {
+    if (searchGeneration != latestSearchGeneration.load(std::memory_order_acquire))
+        return;
     const int total = m_index.size();
     if (needle.isEmpty() || total == 0) {
         emit searchDone(searchGeneration, 0);
@@ -126,6 +127,9 @@ void LocalScanWorker::search(const QString &needle, quint64 searchGeneration)
     batch.reserve(kChunk);
     int hits = 0;
     for (int i = 0; i < total; ++i) {
+        if ((i & 63) == 0
+            && searchGeneration != latestSearchGeneration.load(std::memory_order_acquire))
+            return;
         const LocalFileEntry &e = m_index.at(i);
         if (!e.name.contains(needle, Qt::CaseInsensitive)
                 && !e.title.contains(needle, Qt::CaseInsensitive)
@@ -418,7 +422,9 @@ void LocalMusicScanner::startSearch(const QString &text)
     m_searchResults->clearRows();
 
     if (m_searchText.isEmpty()) {
-        m_searchGeneration.fetch_add(1);
+        const quint64 generation = m_searchGeneration.fetch_add(1) + 1;
+        if (m_worker)
+            m_worker->latestSearchGeneration.store(generation, std::memory_order_release);
         if (m_searchActive) {
             m_searchActive = false;
             emit searchActiveChanged();
@@ -435,6 +441,7 @@ void LocalMusicScanner::startSearch(const QString &text)
     const quint64 searchGeneration = m_searchGeneration.fetch_add(1) + 1;
     const QString needle = m_searchText;
     LocalScanWorker *worker = m_worker;
+    worker->latestSearchGeneration.store(searchGeneration, std::memory_order_release);
     // 匹配丢给扫描线程；旧结果靠 generation 失效
     QMetaObject::invokeMethod(worker, [worker, needle, searchGeneration] {
         worker->search(needle, searchGeneration);
@@ -443,7 +450,9 @@ void LocalMusicScanner::startSearch(const QString &text)
 
 void LocalMusicScanner::clearSearch()
 {
-    m_searchGeneration.fetch_add(1);
+    const quint64 generation = m_searchGeneration.fetch_add(1) + 1;
+    if (m_worker)
+        m_worker->latestSearchGeneration.store(generation, std::memory_order_release);
     m_searchText.clear();
     m_searchResults->clearRows();
     if (m_searchActive) {

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "DaemonHost.h"
 
 #include "AccountManager.h"
@@ -8,6 +7,7 @@
 #include "AppSettings.h"
 #include "Config.h"
 #include "DownloadManager.h"
+#include "MediaTypes.h"
 #include "MusicApiService.h"
 #include "PlaybackRpcHandler.h"
 #include "SystemTrayManager.h"
@@ -45,35 +45,18 @@
 namespace {
 
 constexpr int kClientQuitWaitMs = 1500;
-constexpr int kHeartbeatIntervalMs = 15000;
 // UI 进程从启动到完成 AppHello 握手的等待上限；超时后允许再次唤起
 constexpr qint64 kUiLaunchPendingMs = 8000;
-
-const QStringList &audioExtensions()
-{
-    static const QStringList extensions = {
-        QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("wav"),
-        QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("ogg"),
-        QStringLiteral("oga"), QStringLiteral("opus"), QStringLiteral("ape"),
-        QStringLiteral("wma"), QStringLiteral("aiff"), QStringLiteral("aif"),
-        QStringLiteral("mka")
-    };
-    return extensions;
-}
 
 } // namespace
 
 DaemonHost::DaemonHost(QObject *parent)
     : QObject(parent)
 {
-    m_heartbeatTimer.setInterval(kHeartbeatIntervalMs);
-    m_heartbeatTimer.setTimerType(Qt::VeryCoarseTimer);
-    connect(&m_heartbeatTimer, &QTimer::timeout, this, &DaemonHost::onHeartbeatTick);
 }
 
 DaemonHost::~DaemonHost()
 {
-    m_heartbeatTimer.stop();
     if (m_playbackRpc)
         m_playbackRpc->shutdown();
     if (m_engine && !m_quitting)
@@ -283,7 +266,6 @@ void DaemonHost::quitAll()
     if (m_quitting)
         return;
     m_quitting = true;
-    m_heartbeatTimer.stop();
 
     // 阶段一：通知仍在运行的 UI 客户端退出，并限时等待其断开（提前断开则立即结束等待）
     if (m_server && hasActiveUiClient()) {
@@ -359,8 +341,7 @@ void DaemonHost::playStartupFile(const QString &startupFile)
         return;
 
     const QFileInfo fi(startupFile);
-    const QString suffix = fi.suffix().toLower();
-    if (!audioExtensions().contains(suffix))
+    if (!MediaTypes::isAudioName(startupFile))
         return;
 
     const QString name = QUrl::fromPercentEncoding(fi.fileName().toUtf8());
@@ -382,8 +363,6 @@ void DaemonHost::handleAppHello(QLocalSocket *client, qint64 id, const QCborMap 
     m_gracefulClosingClients.remove(client);
     // UI 进程握手完成，解除 showUi 的启动挂起守卫
     m_uiLaunchClock.invalidate();
-    if (!m_heartbeatTimer.isActive())
-        m_heartbeatTimer.start();
 
     qInfo() << "[DaemonHost] UI client completed AppHello; active UI clients:" << m_uiClients.size();
 
@@ -427,8 +406,6 @@ void DaemonHost::onClientDisconnected(QLocalSocket *client)
         }
     }
 
-    if (m_uiClients.isEmpty())
-        m_heartbeatTimer.stop();
 }
 
 void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
@@ -445,8 +422,7 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
     if (method == IpcMethod::AppPing) {
         if (id != 0) {
             m_server->sendResponse(client, id, true, {
-                {QStringLiteral("pong"), true},
-                {QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch()}
+                {QStringLiteral("pong"), true}
             });
         }
         return;
@@ -465,9 +441,7 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
     if (method == IpcMethod::AppUiClosing) {
         m_gracefulClosingClients.insert(client);
         AppSettings::sync();
-        // 托盘提示每个安装周期只弹一次：标记持久化在 AppSettings（每个用户配置环境一次，
-        // 重装/升级不重置，清配置才会重弹）；m_trayTipShown 仅作会话内缓存，避免重复读盘。
-        // 若日后改成"升级后再提醒一次"，把 key 换成 trayTipShown/<版本号> 并清理旧键即可。
+        // 托盘首次提示标记持久化在 AppSettings（清配置才重弹）；m_trayTipShown 是会话内缓存。
         if (!m_trayTipShown && m_tray && m_tray->available()) {
             m_trayTipShown = true;
             if (!AppSettings::get<bool>(QStringLiteral("App"), "trayTipShown", false)) {
@@ -488,20 +462,5 @@ void DaemonHost::onRequestReceived(QLocalSocket *client, qint64 id,
             m_server->sendResponse(client, id, true);
         QMetaObject::invokeMethod(this, &DaemonHost::quitAll, Qt::QueuedConnection);
         return;
-    }
-}
-
-void DaemonHost::onHeartbeatTick()
-{
-    if (m_quitting || !m_server || m_uiClients.isEmpty()) {
-        m_heartbeatTimer.stop();
-        return;
-    }
-
-    // 发送轻量保活帧以尽早发现僵死或半关闭的本地套接字；UI 客户端忽略未知事件名
-    const QCborMap payload{{QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch()}};
-    for (QLocalSocket *client : std::as_const(m_uiClients)) {
-        if (client && !m_gracefulClosingClients.contains(client))
-            m_server->sendEvent(client, QStringLiteral("app.heartbeat"), payload);
     }
 }

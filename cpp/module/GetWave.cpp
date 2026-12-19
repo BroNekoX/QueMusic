@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "GetWave.h"
 
 #include "audio/AudioEngine.h"
@@ -16,6 +15,7 @@ constexpr int kRingFrames = 16384;   // 约 0.1~0.3 秒，只服务频谱显示
 constexpr int kMaxPushFrames = 8192;
 constexpr qint64 kShmAttachRetryMs = 250;
 constexpr qint64 kShmIdleDecayMs = 100;
+constexpr qint64 kSpectrumMinIntervalMs = 33;
 
 constexpr qreal kMinFreq = 30.0;   // 频段下限
 constexpr qreal kDbFloor = -62.0;  // 满高约 -6 dB，留出余量不轻易削顶
@@ -225,6 +225,9 @@ void GetWave::updateSpectrum()
 {
     if (!m_enabled.load(std::memory_order_relaxed))
         return;
+    if (m_spectrumClock.isValid() && m_spectrumClock.elapsed() < kSpectrumMinIntervalMs)
+        return;
+    m_spectrumClock.restart();
 
     if (isRemoteMode()) {
         updateRemoteSpectrum();

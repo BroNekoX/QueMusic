@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "ApiRpcHandler.h"
 
 #include "AccountManager.h"
@@ -334,7 +333,6 @@ void ApiRpcHandler::handleConfigRequest(QLocalSocket *client, qint64 id,
                 return;
             }
             if (group == QLatin1String("Style") && key == QLatin1String("colorList")) {
-                qRegisterMetaType<QList<QColor>>("QList<QColor>");
                 QList<QColor> colors;
                 const QCborArray arr = params.value(QStringLiteral("value")).toArray();
                 colors.reserve(arr.size());
@@ -360,17 +358,6 @@ void ApiRpcHandler::handleConfigRequest(QLocalSocket *client, qint64 id,
         if (!applied) {
             respondError(client, id, QStringLiteral("Unknown config key: ") + key);
             return;
-        }
-        respondOk(client, id);
-        return;
-    }
-
-    if (method == IpcMethod::ConfigBatchSet) {
-        const QCborMap values = params.value(QStringLiteral("values")).toMap();
-        for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
-            const QString key = it.key().toString();
-            if (!key.isEmpty())
-                m_config->applyRemoteValue(key, it.value().toVariant());
         }
         respondOk(client, id);
         return;

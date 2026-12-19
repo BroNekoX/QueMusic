@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//
 // LyricPvCore — 歌词 PV 的 C++ 计算内核。
 // 每帧都要跑的路径拼串与颜色解析原占一帧四成以上耗时，搬到这里做；接口保持通用，
 // 任何把 Canvas2D 录制为显示列表的 PV 都能复用。
@@ -26,13 +25,8 @@ class LyricPvCore : public QObject
 public:
     explicit LyricPvCore(QObject *parent = nullptr);
 
-    // ---------------------------------------------------------------- 显示列表
-    /// 批量把若干条指令流生成 SVG path —— 每帧只跨一次语言边界。
-    ///
-    /// `commands` 是所有路径首尾相接的扁平数组 (格式见 pvgeometry.h);
-    /// `offsets` 长度 N+1, 第 i 条路径占 [offsets[i], offsets[i+1]);
-    /// `matrices` 长度 6*N, 每条路径一个仿射矩阵 (不需要就填单位矩阵)。
-    /// 返回 N 个 SVG 字符串, 顺序与 offsets 一致。
+    // 批量把指令流生成 SVG path（一次跨语言边界）：commands 扁平整数组（格式见 pvgeometry.h），
+    // offsets 长度 N+1，matrices 长度 6*N（每条一个仿射矩阵），返回 N 个 SVG 字符串。
     Q_INVOKABLE QStringList pathsToSvg(const QList<double> &commands,
                                        const QList<int> &offsets,
                                        const QList<double> &matrices);

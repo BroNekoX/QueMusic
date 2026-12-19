@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // UI / 控制侧本地 IPC 客户端：基于 QLocalSocket，支持单向 notify、同步 call 与异步事件分发。
 #pragma once
 

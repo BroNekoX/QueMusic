@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // Daemon 进程顶层宿主：统一托管 IPC 服务端、频谱共享内存、核心播放/API/下载/账号/配置单例、
 // 系统托盘与系统媒体控制，并负责 UI 唤醒、客户端看门狗与两阶段优雅退出。
 #pragma once
@@ -58,7 +57,6 @@ private:
     void onClientDisconnected(QLocalSocket *client);
     void onRequestReceived(QLocalSocket *client, qint64 id,
                            const QString &method, const QCborMap &params);
-    void onHeartbeatTick();
 
     IpcServer *m_server = nullptr;
     SpectrumShm m_spectrumShm;
@@ -78,7 +76,6 @@ private:
     ApiRpcHandler *m_apiRpc = nullptr;
     DesktopWidgetsController *m_desktopWidgets = nullptr;
 
-    QTimer m_heartbeatTimer;
     QSet<QLocalSocket *> m_uiClients;
     // 各 UI 客户端 AppHello 握手时上报的进程 PID：Windows 上 showUi 唤起主窗口
     // 前须把托盘点击获得的前台资格转授给 UI 进程（见 showUi 的 Q_OS_WIN 分支）

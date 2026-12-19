@@ -11,6 +11,7 @@
 #include "OnlineListModel.h"
 #include "PlaybackCursor.h"
 #include "QualityHashCache.h"
+#include "audio/AudioDsp.h"
 #include "audio/FfmpegDecoder.h"
 #include "module/StreamCacheManager.h"
 
@@ -416,6 +417,17 @@ void checkStreamCache(Report &report)
                  && QFile::exists(other), "stream cache clears only owned files");
 }
 
+void checkAudioDspLimiter(Report &report)
+{
+    AudioDsp dsp;
+    dsp.prepare(48000.0);
+    dsp.setLimiter(true, -12.0);
+    std::vector<float> samples(4096, 1.0f);
+    dsp.process(samples.data(), int(samples.size()), 1);
+    report.check(samples.back() < 0.4f, "dsp limiter threshold applies",
+                 QStringLiteral("sample=%1").arg(samples.back()));
+}
+
 void checkPlaybackCursor(Report &report)
 {
     // 列表模式：上一首/下一首按队列下标走
@@ -509,6 +521,7 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkLyrics(report);
     checkFfmpegDecoder(report);
     checkStreamCache(report);
+    checkAudioDspLimiter(report);
     checkPlaybackCursor(report);
 
     if (context.qualityCache) {

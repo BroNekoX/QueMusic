@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // Daemon 侧本地 IPC 服务端：基于 QLocalServer + CBOR 长度前缀分帧。
 #pragma once
 

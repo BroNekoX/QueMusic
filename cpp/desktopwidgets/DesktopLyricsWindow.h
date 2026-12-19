@@ -29,11 +29,8 @@ class QShowEvent;
 class QTimer;
 class QVariantAnimation;
 
-// 桌面歌词悬浮窗（纯 Qt Widgets 实现，无 QML 依赖）：
-// - 物理像素双层离屏阴影（Ambient 悬浮投影 + Contact Halo 接触影），3-Pass Box Blur 近似高斯模糊；
-// - 行级离屏缓存 + 物理像素网格 1:1 对齐输出，跨 1x/2x 屏幕自动重建；
-// - 支持卡拉OK逐字柔边染色（60Hz 插值仅重绘当前行区域，三段式硬区 + 12px DestinationIn 渐变过渡）；
-// - 无边框半透明置顶工具窗、五向缩放热区、120ms 悬停工具条淡入淡出，零空转刷新。
+// 桌面歌词悬浮窗（Qt Widgets）：物理像素双层离屏阴影、行缓存、1:1 像素对齐、逐字染色、
+// 无边框置顶窗与五向缩放热区。
 class DesktopLyricsWindow : public QWidget
 {
     Q_OBJECT

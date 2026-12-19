@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // 频谱订阅协议：音频渲染线程只持句柄，不直接引用订阅者 QObject
 // （destroyed 在析构过程中发出，挡不住竞争）。
 #pragma once

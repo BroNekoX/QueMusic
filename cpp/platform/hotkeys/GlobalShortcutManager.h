@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 系统级全局快捷键门面：动作表 / 配置读取 / 注册编排 / 动作分发，接一次线按平台选后端。
 // 必须在持有 Playback 的进程（daemon / 单进程宿主）创建，UI 关闭后托盘播放仍可被系统键
 // 控制；UI 客户端进程不注册。应用内快捷键（components/ShortCut.qml + main.qml）与本模块

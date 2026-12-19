@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // Windows 应用身份（AppUserModelID）注册，分两步以便不拖慢启动：
 //   applyProcessIdentity()  仅设进程 AppUserModelID，必须早于任何 UI；
 //   ensureShellIntegration() 写注册表 + 开始菜单快捷方式，已注册时直接返回，可延后调用。

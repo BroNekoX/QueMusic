@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//
 // LyricPvCore — 颜色运算 (纯计算, 不依赖 QML)。
 // 语义与 JS 版逐位对齐：`x & 255` 是 int32 环绕而非取模，`Math.round` 是 floor(x+0.5)，
 // `parseInt(s,16) || 0` 只吃开头连续十六进制位；输出统一 #AARRGGBB。

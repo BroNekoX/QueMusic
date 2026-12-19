@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // action -> 模型/信号 + 归一化；新增 action 只改这一张表。
 
 #ifndef APIRESULTROUTER_H

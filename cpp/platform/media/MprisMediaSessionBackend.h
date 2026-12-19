@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // Linux/BSD：MPRIS2，KDE/GNOME 的媒体键与媒体面板都走这里。
 #pragma once
 

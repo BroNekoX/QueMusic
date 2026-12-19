@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
-// 快捷键录制采集兜底（UI 进程侧，与 GlobalShortcutManager 无关）：Windows 下 QWindowKit
-// 会把 Alt(+修饰键)+Space 的原生按键转成窗口系统菜单并吞掉消息（win32windowcontext.cpp 的
-// WM_KEYDOWN/WM_SYSKEYDOWN 分支），QML 录制器收不到 Space，这类组合键无法录入。OS 级键位
-// 录制期间 beginCapture() 安装原生消息过滤器，抢在 QWK 之前吞下该类按键并经 captured()
-// 上报录制器；endCapture() 即卸载，其余时间对 QWK 与系统行为零影响。采集不依赖组合
-// "可注册"——能否注册成功仍由 GlobalShortcutManager 在注册阶段如实上报。非 Windows 平台
-// 为空实现：Carbon RegisterEventHotKey / X11 GrabKey 没有 Alt+Space 保留行为，QML 可直接
-// 收到按键。
+// 录制快捷键时用原生消息过滤器抢在 QWindowKit 前截获 Alt+Space 等被系统菜单吞掉的组合键。
+// beginCapture() 安装、endCapture() 立即卸载，其余时间零影响；非 Windows 平台为空实现。
 #ifndef QUEMUSIC_RECORDINGKEYCAPTURE_H
 #define QUEMUSIC_RECORDINGKEYCAPTURE_H
 

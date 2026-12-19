@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // 单生产者/单消费者无锁环形缓冲：解码线程写，音频渲染线程读
 #pragma once
 

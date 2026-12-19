@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #pragma once
 
 #include <QAbstractListModel>
@@ -42,6 +41,7 @@ public:
     QString cacheDir;
     std::atomic<bool> cancel{false};
     std::atomic<quint64> generation{0};
+    std::atomic<quint64> latestSearchGeneration{0};
 
     // worker 线程执行：匹配最近一次扫描结果，分批回传命中行下标
     void search(const QString &needle, quint64 searchGeneration);

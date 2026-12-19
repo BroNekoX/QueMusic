@@ -828,9 +828,7 @@ void Playback::recordHistory()
 
 void Playback::next(bool random)
 {
-    // 手动切歌跟着当前循环模式走：随机模式下手动「下一首」也必须随机。
-    // 参数保留只为兼容既有调用点（界面/媒体键都传 false），不再作为唯一依据，
-    // 否则每个新入口都得记得传 true，漏一个就退回顺序播放。
+    // 手动切歌跟随循环模式（random 参数仅兼容旧调用点，不再作为唯一依据）。
     Q_UNUSED(random)
     const bool shuffle = m_cycle == PlaybackCursor::Shuffle;
     if (m_remote) {

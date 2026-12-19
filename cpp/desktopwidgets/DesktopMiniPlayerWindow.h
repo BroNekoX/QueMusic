@@ -28,11 +28,8 @@ class QResizeEvent;
 class QShowEvent;
 class QTimer;
 
-// 桌面小窗播放器（纯 Qt Widgets 实现，无 QML 依赖）：
-// - 完整跟随 DesktopWidgetPalette：卡片底/边框/主次文字/进度槽/强调色/悬停实时同步主题；
-// - 在线 http(s) 封面异步拉取 + DPR 对齐圆角封面物理像素缓存（绝不在 paintEvent 里 scaled）；
-// - 无边框半透明置顶工具窗、三向缩放热区、可拖动进度条与 6 个控制按钮；
-// - macOS 置顶切换直接改原生 window level（无 setWindowFlag 隐藏闪烁）。
+// 桌面小窗播放器（Qt Widgets）：跟随主题、异步封面 + DPR 圆角缓存、无边框置顶窗、缩放热区、
+// 可拖进度条与控制按钮。
 class DesktopMiniPlayerWindow : public QWidget
 {
     Q_OBJECT

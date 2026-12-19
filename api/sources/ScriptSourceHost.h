@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
-// 脚本音源宿主：每个 .js 文件是一个音源，跑在独立线程的 QJSEngine 里。
-//
-// 插件契约（全部可选，缺哪个就只缺那项能力）：
-//   meta = { id, name, version, author, description, capabilities: [] }
-//   search(q) / searchLyrics(q)      -> 歌曲数组
-//   musicUrl(t) / getMusicInfo(t)    -> 播放地址字符串，或 { url, ... }
-//   lyrics(t) / getLyricInfo(t)      -> { info: [{time,text,info?}], translate: [] }
-//   其它 action 同名函数（getPlaylistMenu / getHotSingers ...）如存在就调用。
-//
-// 宿主返回的所有结果都会经过与内置音源相同的归一化和结果路由。
+// 每个 .js 音源在独立线程的 QJSEngine 中运行。可选入口：
+// meta = {id,name,version,author,description,capabilities:[]}; search(q) -> 歌曲数组;
+// musicUrl(t)/getMusicInfo(t) -> URL 或 {url,...}; lyrics(t)/getLyricInfo(t) -> {info,translate};
+// 其它 action 同名函数存在即调用；返回值统一走内置音源的归一化与结果路由。
 
 #ifndef SCRIPTSOURCEHOST_H
 #define SCRIPTSOURCEHOST_H

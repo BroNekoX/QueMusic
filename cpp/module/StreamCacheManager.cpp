@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "StreamCacheManager.h"
 
 #include <QDebug>
@@ -411,20 +410,19 @@ void StreamCacheSession::onFetchFinished()
     if (!isFeeding())
         return;   // 归还 / 失败时掐断的残余回调
     if (error != QNetworkReply::NoError) {
-        handleFetchFailure(error, status, reason);
+        handleFetchFailure(status, reason);
         return;
     }
     if (m_totalBytes > 0 && m_bytes != m_totalBytes) {
-        handleFetchFailure(QNetworkReply::RemoteHostClosedError, status,
+        handleFetchFailure(status,
                            QStringLiteral("下载不完整（%1/%2）").arg(m_bytes).arg(m_totalBytes));
         return;
     }
     finishDownload();
 }
 
-void StreamCacheSession::handleFetchFailure(int networkError, int httpStatus, const QString &reason)
+void StreamCacheSession::handleFetchFailure(int httpStatus, const QString &reason)
 {
-    Q_UNUSED(networkError)
     // 已起播的会话遇到临时性故障（断连 / 超时 / 5xx / 不完整）：从 .part 现状续传，有限次退避重试；
     // 重试间隔里 isFeeding() 保持 true，解码器在前沿等数据而不是报错。
     // 4xx（地址过期 / 无权限）与尚未起播的会话不重试：直接 failed，调用方回退直连。
@@ -471,6 +469,8 @@ void StreamCacheSession::failSession(const QString &reason)
     qWarning() << "[stream-cache] 下载失败:" << reason << m_url.toString(QUrl::FullyEncoded);
     emit progressed();   // feeding → false
     emit failed(reason);
+    if (m_refCount == 0)
+        deleteLater();
 }
 
 // .part → <key>.<ext>；目标已存在（陈旧缓存）先删。失败不删数据。
@@ -676,8 +676,8 @@ void StreamCacheManager::discard(StreamCacheSession *s)
     // 解码器可能还开着这个文件：类 Unix 上删除后已打开的句柄仍可读，Windows 上删不掉就留着
     QFile::remove(s->m_partPath);
     QFile::remove(s->m_finalPath);
-    s->deleteLater();
     onSessionSettled();
+    s->deleteLater();
 }
 
 qint64 StreamCacheManager::cacheUsageBytes() const
@@ -737,14 +737,17 @@ void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
 {
     if (m_limitBytes <= 0)
         return;
+    const QFileInfoList files = cacheFiles(m_cacheDir);
+    qint64 total = 0;
+    for (const QFileInfo &fi : files)
+        total += fi.size();
+    if (total <= m_limitBytes)
+        return;
+
     QSet<QString> protect = protectedSessionPaths();
     protect.unite(extraProtected);
-
     QMultiMap<qint64, QFileInfo> byMtime;   // key = mtime，老在前
-    qint64 total = 0;
-    const QFileInfoList files = cacheFiles(m_cacheDir);
     for (const QFileInfo &fi : files) {
-        total += fi.size();
         const QString path = fi.absoluteFilePath();
         if (!protect.contains(path))
             byMtime.insert(fi.lastModified().toMSecsSinceEpoch(), fi);

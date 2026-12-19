@@ -78,7 +78,7 @@ private:
     void playStartupFile();
 
     QQmlEngine *m_engine;
-    QQmlComponent *m_component;
+    QQmlComponent *m_component = nullptr;
     QPointer<QQuickWindow> m_window;
     SystemTrayManager *m_tray = nullptr;
     MediaSession *m_media = nullptr;

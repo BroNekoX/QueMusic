@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-//
 // LyricPvCore — 显示列表几何: 路径指令的变换、包围盒与 SVG 生成。纯计算, 不依赖 QML。
-//
 // 指令格式 (与录制器一致, 扁平 double 数组):
 //     code 0 = M  2 个数 (x, y)     code 1 = L  2 个数
 //     code 2 = Q  4 个数 (cx, cy, x, y)

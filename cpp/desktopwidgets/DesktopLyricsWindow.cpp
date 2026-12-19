@@ -45,7 +45,7 @@
 
 namespace {
 
-// 悬浮工具条配色（与 DesktopLyrics.qml 保持一致）
+// 悬浮工具条配色
 const QColor kToolbarBg(0x00, 0x00, 0x00, 0x88);
 const QColor kToolbarText(0xfa, 0xfa, 0xfa);
 const QColor kToolbarIcon(0xfd, 0xfd, 0xfd);
@@ -442,9 +442,7 @@ void DesktopLyricsWindow::applyPalette(const DesktopWidgetPalette &palette)
     update();
 }
 
-// ---------------------------------------------------------------------------
 // 窗口几何持久化（DesktopWidgets 组：lyricsX/lyricsY/lyricsW/lyricsH）
-// ---------------------------------------------------------------------------
 void DesktopLyricsWindow::restoreWidgetGeometry()
 {
     constexpr int kUnset = std::numeric_limits<int>::min();
@@ -479,9 +477,7 @@ void DesktopLyricsWindow::scheduleGeometrySave()
         m_geometrySaveTimer->start();
 }
 
-// ---------------------------------------------------------------------------
 // 歌词下标推进与定时控制
-// ---------------------------------------------------------------------------
 void DesktopLyricsWindow::updateLyricIndex(bool forceRedraw)
 {
     auto *api = MusicApiService::instance();
@@ -595,9 +591,7 @@ qreal DesktopLyricsWindow::computeKaraokeSplitX(const LineRenderCache &cache,
     return qreal(cache.textLogicalWidth);
 }
 
-// ---------------------------------------------------------------------------
 // 离屏行缓存构建
-// ---------------------------------------------------------------------------
 void DesktopLyricsWindow::invalidateLineCaches()
 {
     m_currentCache.valid = false;
@@ -745,9 +739,7 @@ void DesktopLyricsWindow::ensureLineCache(LineRenderCache &cache, bool isCurrent
     cache.valid = true;
 }
 
-// ---------------------------------------------------------------------------
 // 绘制
-// ---------------------------------------------------------------------------
 void DesktopLyricsWindow::paintEvent(QPaintEvent *)
 {
     if (!m_playback)
@@ -989,9 +981,7 @@ void DesktopLyricsWindow::drawToolbarButton(QPainter *painter, const QRect &rect
     painter->drawText(rect, Qt::AlignCenter, glyph);
 }
 
-// ---------------------------------------------------------------------------
 // 几何与热区
-// ---------------------------------------------------------------------------
 QRect DesktopLyricsWindow::toolbarRect() const
 {
     return QRect(0, 0, width(), 56);
@@ -1111,9 +1101,7 @@ void DesktopLyricsWindow::requestClose()
         hide();
 }
 
-// ---------------------------------------------------------------------------
 // 交互与窗口生命周期事件
-// ---------------------------------------------------------------------------
 void DesktopLyricsWindow::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton)

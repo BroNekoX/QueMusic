@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
-//
 // 面向 QML 的数据模型单例：必须独立成单例（上下文属性无法被 qmlcachegen 解析）。
 // 构造函数禁止默认参数，否则 is_default_constructible 优先于 HasSingletonFactory，
 // create() 不执行、过滤类型失效。

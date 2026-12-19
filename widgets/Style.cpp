@@ -49,10 +49,6 @@ QList<QColor> Style::defaultColorList()
 Style::Style(QObject *parent)
     : QObject(parent)
 {
-    // QSettings 把 colorList 存成 @Variant(QList<QColor>) 二进制，读之前必须让
-    // 元类型系统认识这个名字，否则 QVariant 反序列化失败、列表变空。
-    qRegisterMetaType<QList<QColor>>("QList<QColor>");
-
 #define QUE_MUSIC_STYLE_LOAD(TYPE, NAME, DEFAULT) m_##NAME = AppSettings::get<TYPE>(QStringLiteral("Style"), #NAME, DEFAULT);
     QUE_MUSIC_STYLE(QUE_MUSIC_STYLE_LOAD)
 #undef QUE_MUSIC_STYLE_LOAD

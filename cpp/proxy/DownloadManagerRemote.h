@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // UI 客户端侧下载管理器远端代理：监听 Daemon 的 download.snapshot / download.changed 事件，
 // 镜像到本地 DownloadManager 模型，并将用户操作转发为 download.* IPC 通知。
 #pragma once

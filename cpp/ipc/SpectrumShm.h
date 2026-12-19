@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 跨进程无锁频谱共享内存环：Daemon 音频线程单生产，UI 进程单消费。
 #pragma once
 
