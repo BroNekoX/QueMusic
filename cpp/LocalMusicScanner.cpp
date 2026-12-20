@@ -314,6 +314,7 @@ void LocalMusicScanner::setFolder(const QUrl &folder)
     if (m_folder == folder)
         return;
     m_folder = folder;
+    clearEntries();
     emit folderChanged();
     startScan();
 }

@@ -653,7 +653,8 @@ QScrollView {
                     FolderDialog {
                         id: downloadFolderDialog
                         title: "选择默认下载目录"
-                        currentFolder: Config.downloadFolder || StandardPaths.writableLocation(StandardPaths.MusicLocation)
+                        currentFolder: Config.downloadFolder ? MusicApi.localFileUrl(Config.downloadFolder)
+                                                             : StandardPaths.writableLocation(StandardPaths.MusicLocation)
                         onAccepted: {
                             const p = MusicApi.localFilePath(downloadFolderDialog.selectedFolder);
                             if (!p) return;

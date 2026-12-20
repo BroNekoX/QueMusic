@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
@@ -39,9 +40,12 @@ QVector<DownloadedItem> scanDownloads(const QString &downloadDir)
     const QFileInfoList files = QDir(downloadDir).entryInfoList(QDir::Files, QDir::Name);
     items.reserve(files.size());
     QHash<QString, qsizetype> baseCounts;
+    QSet<QString> audioNames;
     for (const QFileInfo &fi : files) {
-        if (MediaTypes::isAudioFile(fi))
+        if (MediaTypes::isAudioFile(fi)) {
             ++baseCounts[fi.completeBaseName().toCaseFolded()];
+            audioNames.insert(fi.fileName().toCaseFolded());
+        }
     }
 
     for (const QFileInfo &fi : files) {
@@ -53,7 +57,8 @@ QVector<DownloadedItem> scanDownloads(const QString &downloadDir)
         item.fileUrl = QUrl::fromLocalFile(fi.absoluteFilePath()).toString();
 
         QString jsonPath = MediaSidecar::qualifiedPath(fi, QStringLiteral(".json"));
-        if (!QFileInfo::exists(jsonPath) && baseCounts.value(fi.completeBaseName().toCaseFolded()) == 1)
+        const QString base = fi.completeBaseName().toCaseFolded();
+        if (!QFileInfo::exists(jsonPath) && baseCounts.value(base) == 1 && !audioNames.contains(base))
             jsonPath = MediaSidecar::legacyPath(fi, QStringLiteral(".json"));
         const QVariantMap meta = readMetadataFile(jsonPath);
         item.title = meta.value(QStringLiteral("title")).toString();

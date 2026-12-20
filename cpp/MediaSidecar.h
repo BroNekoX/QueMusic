@@ -19,9 +19,13 @@ inline QString legacyPath(const QFileInfo &audio, const QString &suffix)
 
 inline bool hasOtherAudio(const QFileInfo &audio)
 {
+    const QString base = audio.completeBaseName();
     for (const QFileInfo &other : audio.absoluteDir().entryInfoList(QDir::Files)) {
-        if (other.fileName() != audio.fileName() && MediaTypes::isAudioFile(other)
-            && other.completeBaseName().compare(audio.completeBaseName(), Qt::CaseInsensitive) == 0)
+        if (other.fileName() == audio.fileName() || !MediaTypes::isAudioFile(other))
+            continue;
+        // Album.mp3.json 既可能是 Album.mp3 的新配套文件，也可能是 Album.mp3.flac 的旧配套文件。
+        if (other.completeBaseName().compare(base, Qt::CaseInsensitive) == 0
+            || other.fileName().compare(base, Qt::CaseInsensitive) == 0)
             return true;
     }
     return false;

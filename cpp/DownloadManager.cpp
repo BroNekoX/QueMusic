@@ -301,7 +301,8 @@ void DownloadManager::startNextTask()
     const QString baseName = baseInfo.completeBaseName();
     const QString suffix = baseInfo.suffix();
     QString savePath = basePath;
-    for (int counter = 1; QFile::exists(savePath); ++counter) {
+    for (int counter = 1; QFile::exists(savePath) || QFile::exists(savePath + QStringLiteral(".json"));
+         ++counter) {
         savePath = rootDir + QLatin1Char('/') + baseName
                    + QStringLiteral("(%1)").arg(counter);
         if (!suffix.isEmpty())

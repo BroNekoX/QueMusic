@@ -9,7 +9,10 @@ Item {
     id: searchPage
 
     readonly property int searchTab: Options.searchTab
-    onSearchTabChanged: searchTabs.choiceIndex = searchTab
+    onSearchTabChanged: {
+        if (searchTabs)
+            searchTabs.choiceIndex = searchTab
+    }
 
     Component.onCompleted: searchTabs.choiceIndex = searchTab
 
