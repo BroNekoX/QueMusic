@@ -876,7 +876,7 @@ void MusicApiService::getMusicInfo(const QString &hash, int type, int source)
 
     if (isUiClient()) {
         if (type == 0 || type == 1) {
-            const QString baseHash = m_qualityCache->baseOf(hash);
+            const QString baseHash = m_qualityCache->baseOf(hash, resolved);
             QCborMap params;
             params.insert(QStringLiteral("hash"), hash);
             params.insert(QStringLiteral("baseHash"), baseHash);
@@ -1178,12 +1178,12 @@ void MusicApiService::seedQualityCacheFromRemote(const QString &baseHash,
 void MusicApiService::playOnlineFromRemote(const QString &baseHash, const QString &playHash,
                                            int source, const QVariantMap &song)
 {
-    seedQualityCacheFromRemote(baseHash, playHash, song);
-
     int resolved = source;
     if (resolved < 0 && song.value(QStringLiteral("source")).isValid())
         resolved = song.value(QStringLiteral("source")).toInt();
     resolved = resolveSource(resolved);
+    if (resolved == ApiSource::Kugou)
+        seedQualityCacheFromRemote(baseHash, playHash, song);
 
     const QString targetHash = !playHash.isEmpty() ? playHash : baseHash;
     if (targetHash.isEmpty()) {
@@ -1201,12 +1201,12 @@ void MusicApiService::playOnlineFromRemote(const QString &baseHash, const QStrin
 void MusicApiService::downloadOnlineFromRemote(const QString &baseHash, const QString &playHash,
                                                int source, const QVariantMap &song)
 {
-    seedQualityCacheFromRemote(baseHash, playHash, song);
-
     int resolved = source;
     if (resolved < 0 && song.value(QStringLiteral("source")).isValid())
         resolved = song.value(QStringLiteral("source")).toInt();
     resolved = resolveSource(resolved);
+    if (resolved == ApiSource::Kugou)
+        seedQualityCacheFromRemote(baseHash, playHash, song);
 
     const QString targetHash = !playHash.isEmpty() ? playHash : baseHash;
     if (targetHash.isEmpty()) {

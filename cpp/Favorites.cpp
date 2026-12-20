@@ -4,6 +4,7 @@
 #include "Favorites.h"
 
 #include "DbService.h"
+#include "TrackKey.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -35,7 +36,7 @@ FavoriteItem readFavorite(const QSqlQuery &query)
 }
 
 struct FavoriteIndex {
-    QHash<QString, QSet<QString>> byType;
+    QHash<QString, QSet<TrackKey>> byType;
     bool loaded = false;
     bool loading = false;
     quint64 generation = 0;
@@ -105,6 +106,7 @@ QVariantMap FavoritesModel::get(int row) const
 
     const FavoriteItem &item = m_items.at(row);
     return {
+        {QStringLiteral("id"), item.id},
         {QStringLiteral("songId"), item.id},
         {QStringLiteral("title"), item.title},
         {QStringLiteral("artist"), item.artist},
@@ -153,11 +155,11 @@ void FavoritesModel::refreshIndex(bool force)
     const quint64 generation = ++g_index.generation;
 
     DbService::instance()->submit([generation](QSqlDatabase &db) {
-        QHash<QString, QSet<QString>> ids;
+        QHash<QString, QSet<TrackKey>> ids;
         QSqlQuery query(db);
-        if (query.exec(QStringLiteral("SELECT type, id FROM favorites"))) {
+        if (query.exec(QStringLiteral("SELECT type, id, source FROM favorites"))) {
             while (query.next())
-                ids[query.value(0).toString()].insert(query.value(1).toString());
+                ids[query.value(0).toString()].insert({query.value(1).toString(), query.value(2).toInt()});
         }
 
         DbService::post(QCoreApplication::instance(), [generation, ids] {
@@ -310,8 +312,8 @@ void FavoritesModel::writeFavorite(const QString &id, const QString &title,
         query.prepare(QStringLiteral(
             "INSERT INTO favorites (id, title, artist, cover, source, duration, type, folder_id) "
             "VALUES (:id, :title, :artist, :cover, :source, :duration, :type, %1) "
-            "ON CONFLICT(type, id) DO UPDATE SET title = :title, artist = :artist, "
-            "cover = :cover, source = :source, duration = :duration, %2").arg(folderValue, folderUpdate));
+            "ON CONFLICT(type, id, source) DO UPDATE SET title = :title, artist = :artist, "
+            "cover = :cover, duration = :duration, %2").arg(folderValue, folderUpdate));
         query.bindValue(QStringLiteral(":id"), id);
         query.bindValue(QStringLiteral(":title"), title);
         query.bindValue(QStringLiteral(":artist"), artist);
@@ -330,15 +332,15 @@ void FavoritesModel::writeFavorite(const QString &id, const QString &title,
             qWarning() << "[favorites]" << error << id << type;
         }
 
-        DbService::post(self, [self, id, type, error] {
+        DbService::post(self, [self, id, type, source, error] {
             if (!self)
                 return;
             if (!error.isEmpty()) {
                 emit self->errorOccurred(error);
                 return;
             }
-            g_index.byType[type].insert(id);
-            emit self->favoriteChanged(id, type, true);
+            g_index.byType[type].insert({id, source});
+            emit self->favoriteChanged(id, type, source, true);
             self->bumpRevision();
             if (self->m_filterType == type)
                 self->refreshModel();
@@ -359,8 +361,9 @@ void FavoritesModel::toggleSongFavorite(const FavoriteItem &song)
             error = db.lastError();
         } else {
             QSqlQuery query(db);
-            query.prepare(QStringLiteral("DELETE FROM favorites WHERE type='song' AND id=?"));
+            query.prepare(QStringLiteral("DELETE FROM favorites WHERE type='song' AND id=? AND source=?"));
             query.addBindValue(song.id);
+            query.addBindValue(song.source);
             if (!query.exec()) {
                 error = query.lastError();
             } else if (query.numRowsAffected() == 0) {
@@ -385,7 +388,7 @@ void FavoritesModel::toggleSongFavorite(const FavoriteItem &song)
         }
         if (error.isValid())
             DbService::markWriteFailed(error);
-        DbService::post(self, [self, id = song.id, added, error] {
+        DbService::post(self, [self, id = song.id, source = song.source, added, error] {
             if (!self)
                 return;
             if (error.isValid()) {
@@ -395,23 +398,24 @@ void FavoritesModel::toggleSongFavorite(const FavoriteItem &song)
             const QString type = QStringLiteral("song");
             auto &ids = g_index.byType[type];
             if (added)
-                ids.insert(id);
+                ids.insert({id, source});
             else
-                ids.remove(id);
+                ids.remove({id, source});
             self->bumpRevision();
-            emit self->favoriteChanged(id, type, added);
+            emit self->favoriteChanged(id, type, source, added);
         });
     });
 }
 
-void FavoritesModel::removeFavorite(const QString &id, const QString &type)
+void FavoritesModel::removeFavorite(const QString &id, const QString &type, int source)
 {
     QPointer<FavoritesModel> self(this);
-    DbService::instance()->submit([self, id, type](QSqlDatabase &db) {
+    DbService::instance()->submit([self, id, type, source](QSqlDatabase &db) {
         QSqlQuery query(db);
-        query.prepare(QStringLiteral("DELETE FROM favorites WHERE type = :type AND id = :id"));
+        query.prepare(QStringLiteral("DELETE FROM favorites WHERE type = :type AND id = :id AND source = :source"));
         query.bindValue(QStringLiteral(":type"), type);
         query.bindValue(QStringLiteral(":id"), id);
+        query.bindValue(QStringLiteral(":source"), source);
 
         const bool ok = query.exec();
         QString error;
@@ -421,7 +425,7 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type)
             qWarning() << "[favorites]" << error << id << type;
         }
 
-        DbService::post(self, [self, id, type, error] {
+        DbService::post(self, [self, id, type, source, error] {
             if (!self)
                 return;
             if (!error.isEmpty()) {
@@ -429,8 +433,8 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type)
                 return;
             }
             if (auto it = g_index.byType.find(type); it != g_index.byType.end())
-                it->remove(id);
-            emit self->favoriteChanged(id, type, false);
+                it->remove({id, source});
+            emit self->favoriteChanged(id, type, source, false);
             self->bumpRevision();
             if (self->m_filterType == type)
                 self->refreshModel();
@@ -438,12 +442,12 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type)
     });
 }
 
-bool FavoritesModel::isFavorite(const QString &id, const QString &type) const
+bool FavoritesModel::isFavorite(const QString &id, const QString &type, int source) const
 {
     if (!g_index.loaded)
         refreshIndex();
     const auto it = g_index.byType.constFind(type);
-    return it != g_index.byType.cend() && it->contains(id);
+    return it != g_index.byType.cend() && it->contains({id, source});
 }
 
 FavoriteFoldersModel::FavoriteFoldersModel(QObject *parent)

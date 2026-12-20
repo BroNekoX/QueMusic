@@ -397,7 +397,7 @@ void QueueModel::appendTrack(const QueueTrack &track)
     applyRemoteAppend(track);
     if (isUiClient()) {
         if (m_remote)
-            m_remote->noteOptimisticAppend(track.path);
+            m_remote->noteOptimisticAppend(track.key());
         IpcClient::instance()->notify(IpcMethod::QueueAppend, {
             {QStringLiteral("item"), itemToCbor(track)}
         });
@@ -408,7 +408,7 @@ void QueueModel::applyOptimisticAppend(const QueueTrack &track)
 {
     applyRemoteAppend(track);
     if (isUiClient() && m_remote)
-        m_remote->noteOptimisticAppend(track.path);
+        m_remote->noteOptimisticAppend(track.key());
 }
 
 int QueueModel::appendBatch(const QVariantList &items, bool skipExisting)
@@ -427,14 +427,15 @@ int QueueModel::appendTracks(const QVector<QueueTrack> &source, bool skipExistin
 
     QVector<QueueTrack> tracks;
     tracks.reserve(source.size());
-    QSet<QString> seen;
+    QSet<TrackKey> seen;
     for (const QueueTrack &track : source) {
         if (track.path.isEmpty())
             continue;
         if (skipExisting) {
-            if (m_indexOfPath.contains(track.path) || seen.contains(track.path))
+            const TrackKey key = track.key();
+            if (m_indexOfTrack.contains(key) || seen.contains(key))
                 continue;
-            seen.insert(track.path);
+            seen.insert(key);
         }
         tracks.append(track);
     }
@@ -451,7 +452,7 @@ int QueueModel::appendTracks(const QVector<QueueTrack> &source, bool skipExistin
 
     if (isUiClient()) {
         if (m_remote)
-            m_remote->noteOptimisticAppendBatch(int(tracks.size()), tracks.first().path, tracks.last().path);
+            m_remote->noteOptimisticAppendBatch(tracks);
         QCborArray items;
         for (const QueueTrack &track : tracks)
             items.append(itemToCbor(track));
@@ -476,7 +477,7 @@ void QueueModel::insertTrack(int index, const QueueTrack &track)
 
     if (isUiClient()) {
         if (m_remote) {
-            m_remote->noteOptimisticAppend(track.path);
+            m_remote->noteOptimisticAppend(track.key());
             if (target < appendedIdx)
                 m_remote->noteOptimisticMove(appendedIdx, target);
         }
@@ -542,47 +543,40 @@ void QueueModel::clear()
     }
 }
 
-int QueueModel::indexOfPath(const QString &path) const
+int QueueModel::indexOfTrack(const QString &path, int source) const
 {
-    return m_indexOfPath.value(path, -1);
+    return m_indexOfTrack.value({path, source}, -1);
 }
 
 void QueueModel::rebuildIndex()
 {
-    m_indexOfPath.clear();
-    m_indexOfPath.reserve(m_items.size());
-    for (int i = 0; i < m_items.size(); ++i) {
-        const QString &path = m_items.at(i).path;
-        if (!path.isEmpty() && !m_indexOfPath.contains(path))
-            m_indexOfPath.insert(path, i);
-    }
+    m_indexOfTrack.clear();
+    m_indexOfTrack.reserve(m_items.size());
+    appendIndex(0);
 }
 
 void QueueModel::appendIndex(int first)
 {
     for (int i = first; i < m_items.size(); ++i) {
-        const QString &path = m_items.at(i).path;
-        if (!path.isEmpty() && !m_indexOfPath.contains(path))
-            m_indexOfPath.insert(path, i);
+        const auto &track = m_items.at(i);
+        const TrackKey key = track.key();
+        if (!track.path.isEmpty() && !m_indexOfTrack.contains(key))
+            m_indexOfTrack.insert(key, i);
     }
 }
 
 void QueueModel::reindexFrom(int index)
 {
-    QSet<QString> handled;
-    handled.reserve(int(m_items.size()) - index);
-    for (int i = index; i < m_items.size(); ++i) {
-        const QString &path = m_items.at(i).path;
-        if (path.isEmpty() || handled.contains(path))
+    for (int i = int(m_items.size()) - 1; i >= index; --i) {
+        const auto &track = m_items.at(i);
+        if (track.path.isEmpty())
             continue;
-        auto it = m_indexOfPath.find(path);
-        if (it == m_indexOfPath.end()) {
-            m_indexOfPath.insert(path, i);
-            handled.insert(path);
-        } else if (it.value() >= index) {
+        const TrackKey key = track.key();
+        auto it = m_indexOfTrack.find(key);
+        if (it == m_indexOfTrack.end())
+            m_indexOfTrack.insert(key, i);
+        else if (it.value() >= index)
             it.value() = i;
-            handled.insert(path);
-        }
     }
 }
 
@@ -663,8 +657,7 @@ void QueueModel::applyRemoteAppend(const QueueTrack &track)
     beginInsertRows(QModelIndex(), index, index);
     m_items.append(track);
     endInsertRows();
-    if (!track.path.isEmpty() && !m_indexOfPath.contains(track.path))
-        m_indexOfPath.insert(track.path, index);
+    appendIndex(index);
     emit countChanged();
     emit contentsChanged();
 }
@@ -676,14 +669,15 @@ void QueueModel::applyRemoteAppendBatch(const QVector<QueueTrack> &source, bool 
 
     QVector<QueueTrack> tracks;
     tracks.reserve(source.size());
-    QSet<QString> seen;
+    QSet<TrackKey> seen;
     for (const QueueTrack &track : source) {
         if (track.path.isEmpty())
             continue;
         if (skipExisting) {
-            if (m_indexOfPath.contains(track.path) || seen.contains(track.path))
+            const TrackKey key = track.key();
+            if (m_indexOfTrack.contains(key) || seen.contains(key))
                 continue;
-            seen.insert(track.path);
+            seen.insert(key);
         }
         tracks.append(track);
     }
@@ -727,7 +721,6 @@ void QueueModel::applyRemoteMoveTo(int from, int to)
     m_items.move(from, dest);
     endMoveRows();
     rebuildIndex();
-    emit contentsChanged();
 
     if (m_playListIndex >= 0) {
         int moved = m_playListIndex;
@@ -742,6 +735,7 @@ void QueueModel::applyRemoteMoveTo(int from, int to)
             emit playListIndexChanged();
         }
     }
+    emit contentsChanged();
 }
 
 void QueueModel::applyRemoteRemove(int index, int count)
@@ -777,7 +771,7 @@ void QueueModel::applyRemoteClear()
         return;
     beginResetModel();
     m_items.clear();
-    m_indexOfPath.clear();
+    m_indexOfTrack.clear();
     endResetModel();
     if (m_playListIndex != -1) {
         m_playListIndex = -1;

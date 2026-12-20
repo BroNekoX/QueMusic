@@ -575,9 +575,13 @@ Popup {
                                 playList.loadSaved(playList.previewId);
                                 return;
                             }
-                            // 按 path 重新查下标，避免 delegate 复用后的 index 过期
-                            const at = Options.queue.indexOfPath(listfile.path)
-                            const target = at >= 0 ? at : listfile.index
+                            // 当前行匹配时保留该位置，播放列表可能包含同一首歌多次。
+                            const current = Options.queue.get(listfile.index)
+                            const target = current && current.path === listfile.path
+                                           && current.source === listfile.source
+                                ? listfile.index
+                                : Options.queue.indexOfTrack(listfile.path, listfile.source)
+                            if (target < 0) return
                             Options.queue.playListIndex = target
                             Playback.playIndex(target);
                         }

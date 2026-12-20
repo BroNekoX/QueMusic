@@ -22,8 +22,8 @@ QOptionDialog {
 
     // 取消收藏：收藏过就撤掉，没收藏就不管
     onCancel: {
-        if (root.item && FavoriteSongs.isFavorite(root.item.id, "song")) {
-            FavoriteSongs.removeFavorite(root.item.id, "song")
+        if (root.item && FavoriteSongs.isFavorite(root.item.id, "song", root.item.source)) {
+            FavoriteSongs.removeFavorite(root.item.id, "song", root.item.source)
             Options.warned("已取消收藏", 0)
         }
     }
