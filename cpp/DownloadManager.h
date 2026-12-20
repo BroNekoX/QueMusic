@@ -17,6 +17,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 class DownloadManagerRemote;
+class QTemporaryFile;
 
 struct DownloadTask {
     enum Status { Queued, Downloading, Completed, Error };
@@ -117,7 +118,7 @@ private:
 
     QNetworkAccessManager *m_manager = nullptr;
     QNetworkReply *m_reply = nullptr;
-    QFile *m_file = nullptr;
+    QTemporaryFile *m_file = nullptr;
     DownloadManagerRemote *m_remote = nullptr;
     bool m_applyingRemote = false;
 

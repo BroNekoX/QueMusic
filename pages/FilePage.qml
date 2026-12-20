@@ -893,7 +893,7 @@ Item {
                             z: 2
                             x: parent.width / 2 - 24
                             width: parent.width / 2 - 120
-                            text: listLocalfolder.path.substring(8)
+                            text: MusicApi.localFilePath(listLocalfolder.path) || listLocalfolder.path
                             color: Theme.textColor
                             font.pixelSize: Style.textTip
                             elide: Text.ElideRight
@@ -1023,10 +1023,7 @@ Item {
                     // 避免上千首歌曲重复打开DB/刷新列表导致界面假死。
                     const importList = [];
                     for (let i = 0; i < fileUrls.length; i++) {
-                        let filePath = fileUrls[i].toString();
-                        if (filePath.startsWith("file:///")) {
-                            filePath = filePath.substring(8);// 去前8字符：file:///
-                        }
+                        const filePath = MusicApi.localFilePath(fileUrls[i]);
                         const fileName = filePath.split('/').pop(); // 使用 '/' 分割，取最后一部分
                         if (fileName && filePath) {
                             importList.push({ name: fileName, path: filePath, artist: "" });

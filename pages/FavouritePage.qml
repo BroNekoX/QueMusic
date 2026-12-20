@@ -455,16 +455,17 @@ Item {
                     const e = Playback.history.get(index)
                     Playback.playItem(e.title, e.path, e.artist, e.source)
                 }
-                // 记录列表有专属菜单项（移除记录），其余动作仍走内置实现
                 menuHandler: true
-                onToolClicked: (choice, index) => {
+                onMenuClicked: (choice, index) => {
                     const e = Playback.history.get(index);
+                    if (!e || !e.path) return;
                     if (choice === 0) {
                         history.addToQueue(e);
                     } else if (choice === 1) {
                         history.toggleFav(e);
+                    } else if (choice === 2) {
+                        Playback.history.remove(index, 1);
                     }
-                    Playback.history.remove(index, 1);
                 }
                 Text {
                     anchors.centerIn: parent

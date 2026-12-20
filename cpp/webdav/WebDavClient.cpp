@@ -8,17 +8,21 @@
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <optional>
 
 namespace {
 
 // 只看元素本地名，兼容各家服务器的命名空间前缀（<D:response> / <response>）
-QList<WebDavClient::Entry> parseMultiStatus(const QByteArray &xml, const QUrl &base)
+std::optional<QList<WebDavClient::Entry>> parseMultiStatus(const QByteArray &xml, const QUrl &base)
 {
     QList<WebDavClient::Entry> out;
     QXmlStreamReader reader(xml);
     WebDavClient::Entry entry;
     QString href;
     bool inResponse = false;
+
+    if (!reader.readNextStartElement() || reader.name() != u"multistatus")
+        return std::nullopt;
 
     while (!reader.atEnd()) {
         switch (reader.readNext()) {
@@ -44,8 +48,10 @@ QList<WebDavClient::Entry> parseMultiStatus(const QByteArray &xml, const QUrl &b
         case QXmlStreamReader::EndElement:
             if (inResponse && reader.name() == u"response") {
                 inResponse = false;
-                const QUrl url = base.resolved(href);
-                QString path = url.path();
+                if (href.isEmpty())
+                    break;
+                const QUrl url = base.resolved(QUrl::fromEncoded(href.toUtf8()));
+                QString path = url.path(QUrl::FullyEncoded);
                 while (path.endsWith(QLatin1Char('/')))
                     path.chop(1);
                 const QString name =
@@ -62,7 +68,7 @@ QList<WebDavClient::Entry> parseMultiStatus(const QByteArray &xml, const QUrl &b
         }
     }
     if (reader.hasError())
-        out.clear();
+        return std::nullopt;
     return out;
 }
 
@@ -112,13 +118,17 @@ void WebDavClient::listDir(const QUrl &url, const QString &authHeader, ListCallb
             done({}, message);
             return;
         }
-        QList<Entry> entries = parseMultiStatus(reply->readAll(), url);
+        auto entries = parseMultiStatus(reply->readAll(), url);
+        if (!entries) {
+            done({}, QStringLiteral("服务器未返回有效的 WebDAV 目录响应"));
+            return;
+        }
         // 目录在前、名称升序（服务器返回顺序各家不一）
-        std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        std::sort(entries->begin(), entries->end(), [](const Entry &a, const Entry &b) {
             if (a.isDir != b.isDir)
                 return a.isDir;
             return QString::localeAwareCompare(a.name, b.name) < 0;
         });
-        done(entries, QString());
+        done(*entries, QString());
     });
 }

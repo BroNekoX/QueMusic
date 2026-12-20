@@ -32,22 +32,24 @@ Q_DECLARE_METATYPE(QList<LocalFileEntry>)
 class LocalScanWorker : public QObject {
     Q_OBJECT
 public:
-    QString folder;
-    QStringList nameFilters;
-    bool showDirs = false;
-    bool recursive = false;
-    int sortField = 0;
-    bool sortReversed = false;
-    QString cacheDir;
-    std::atomic<bool> cancel{false};
+    struct ScanRequest {
+        QString folder;
+        QStringList nameFilters;
+        bool showDirs;
+        bool recursive;
+        int sortField;
+        bool sortReversed;
+        QString cacheDir;
+        quint64 generation;
+    };
     std::atomic<quint64> generation{0};
     std::atomic<quint64> latestSearchGeneration{0};
 
+    void run(const ScanRequest &request);
     // worker 线程执行：匹配最近一次扫描结果，分批回传命中行下标
     void search(const QString &needle, quint64 searchGeneration);
 
 public slots:
-    void run();
     // 批量移入回收站（与扫描同线程，串行执行）
     void deleteFiles(const QStringList &paths);
 
@@ -65,6 +67,7 @@ signals:
 private:
     // 搜索索引，只在 worker 线程访问；下标与 UI 侧 m_entries 对应
     QList<LocalFileEntry> m_index;
+    quint64 m_indexGeneration = 0;
 };
 
 class LocalMusicScanner : public QAbstractListModel

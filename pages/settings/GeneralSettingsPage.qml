@@ -655,9 +655,8 @@ QScrollView {
                         title: "选择默认下载目录"
                         currentFolder: Config.downloadFolder || StandardPaths.writableLocation(StandardPaths.MusicLocation)
                         onAccepted: {
-                            let p = downloadFolderDialog.selectedFolder.toString();
-                            if (p.indexOf("file:///") === 0)
-                                p = p.substring(8);
+                            const p = MusicApi.localFilePath(downloadFolderDialog.selectedFolder);
+                            if (!p) return;
                             Config.downloadFolder = p;
                             Options.warned("已设置默认下载目录", 1);
                         }
@@ -721,9 +720,8 @@ QScrollView {
                         id: cacheFolderDialog
                         title: "选择缓存目录"
                         onAccepted: {
-                            let p = cacheFolderDialog.selectedFolder.toString();
-                            if (p.indexOf("file:///") === 0)
-                                p = p.substring(8);
+                            const p = MusicApi.localFilePath(cacheFolderDialog.selectedFolder);
+                            if (!p) return;
                             Config.cacheUrl = p;
                             Playback.coverHelper.setCacheDir(p);
                             Options.warned("已设置封面缓存目录", 1);

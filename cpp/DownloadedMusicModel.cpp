@@ -2,6 +2,7 @@
 // Copyright (c) 2026 QueMusic Contributors
 #include "DownloadedMusicModel.h"
 #include "module/CoverHelper.h"
+#include "MediaSidecar.h"
 #include "MediaTypes.h"
 #include <QDir>
 #include <QFile>
@@ -9,6 +10,7 @@
 #include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStringList>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
@@ -18,7 +20,7 @@ namespace {
 QVariantMap readMetadataFile(const QString &jsonPath)
 {
     QFile file(jsonPath);
-    if (!file.open(QIODevice::ReadOnly))
+    if (jsonPath.isEmpty() || !file.open(QIODevice::ReadOnly))
         return {};
 
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
@@ -36,6 +38,11 @@ QVector<DownloadedItem> scanDownloads(const QString &downloadDir)
 
     const QFileInfoList files = QDir(downloadDir).entryInfoList(QDir::Files, QDir::Name);
     items.reserve(files.size());
+    QHash<QString, qsizetype> baseCounts;
+    for (const QFileInfo &fi : files) {
+        if (MediaTypes::isAudioFile(fi))
+            ++baseCounts[fi.completeBaseName().toCaseFolded()];
+    }
 
     for (const QFileInfo &fi : files) {
         if (!MediaTypes::isAudioFile(fi))
@@ -45,8 +52,9 @@ QVector<DownloadedItem> scanDownloads(const QString &downloadDir)
         item.fileName = fi.fileName();
         item.fileUrl = QUrl::fromLocalFile(fi.absoluteFilePath()).toString();
 
-        const QString jsonPath = fi.absolutePath() + QLatin1Char('/')
-                                 + fi.completeBaseName() + QStringLiteral(".json");
+        QString jsonPath = MediaSidecar::qualifiedPath(fi, QStringLiteral(".json"));
+        if (!QFileInfo::exists(jsonPath) && baseCounts.value(fi.completeBaseName().toCaseFolded()) == 1)
+            jsonPath = MediaSidecar::legacyPath(fi, QStringLiteral(".json"));
         const QVariantMap meta = readMetadataFile(jsonPath);
         item.title = meta.value(QStringLiteral("title")).toString();
         item.artist = meta.value(QStringLiteral("artist")).toString();
@@ -184,18 +192,33 @@ void DownloadedMusicModel::removeFile(const QString &fileUrl)
     if (path.isEmpty())
         return;
 
-    auto *watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher] {
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
+        const QString error = watcher->result();
         watcher->deleteLater();
+        if (!error.isEmpty())
+            emit trashFailed(error);
         scheduleReload();
     });
-    watcher->setFuture(QtConcurrent::run([path] {
-        if (!QFile::moveToTrash(path) && !QFile::remove(path))
-            return;
+    watcher->setFuture(QtConcurrent::run([path]() -> QString {
+        QFile audio(path);
+        if (!audio.moveToTrash())
+            return tr("无法移入回收站：%1").arg(audio.errorString());
+
         const QFileInfo fi(path);
-        const QString base = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName();
-        QFile::remove(base + QStringLiteral(".json"));
-        QFile::remove(base + QStringLiteral(".lrc"));
+        const bool sharedLegacy = MediaSidecar::hasOtherAudio(fi);
+        QString error;
+        for (const QString &suffix : {QStringLiteral(".json"), QStringLiteral(".lrc")}) {
+            QStringList candidates{MediaSidecar::qualifiedPath(fi, suffix)};
+            if (!sharedLegacy)
+                candidates.append(MediaSidecar::legacyPath(fi, suffix));
+            for (const QString &candidate : candidates) {
+                QFile sidecar(candidate);
+                if (QFileInfo(candidate).isFile() && !sidecar.moveToTrash())
+                    error = sidecar.errorString();
+            }
+        }
+        return error.isEmpty() ? QString() : tr("音频已移入回收站，但无法移动配套文件：%1").arg(error);
     }));
 }
 
@@ -212,9 +235,8 @@ void DownloadedMusicModel::syncSidecar(const QString &fileUrl)
     });
     watcher->setFuture(QtConcurrent::run([path] {
         const QFileInfo fi(path);
-        const QString jsonPath = fi.absolutePath() + QLatin1Char('/')
-                                 + fi.completeBaseName() + QStringLiteral(".json");
-        if (!QFileInfo::exists(jsonPath))
+        const QString jsonPath = MediaSidecar::existingPath(fi, QStringLiteral(".json"));
+        if (jsonPath.isEmpty())
             return;
 
         const CoverHelper::Metadata meta = CoverHelper::readMetadata(fi);
@@ -226,10 +248,12 @@ void DownloadedMusicModel::syncSidecar(const QString &fileUrl)
         if (meta.duration > 0)
             map.insert(QStringLiteral("duration"), meta.duration);
 
-        QFile out(jsonPath);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        QSaveFile out(jsonPath);
+        if (!out.open(QIODevice::WriteOnly))
             return;
-        out.write(QJsonDocument(QJsonObject::fromVariantMap(map)).toJson());
+        const QByteArray data = QJsonDocument(QJsonObject::fromVariantMap(map)).toJson();
+        if (out.write(data) == data.size())
+            out.commit();
     }));
 }
 

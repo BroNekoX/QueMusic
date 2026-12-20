@@ -126,7 +126,7 @@ Window {
         if (Options.searchTab === 2)
             MusicApi.searchMvs(text, 1, 20);
         else
-            MusicApi.searchSongs(text, MusicApi.nowIndex, 1, 20);
+            MusicApi.searchSongs(text, Options.searchTab, 1, 20);
         Options.reSearch();
         Options.exitIndex = 1;
     }

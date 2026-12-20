@@ -8,9 +8,10 @@ import QueMusic 1.0
 Item {
     id: searchPage
 
-    property int searchTab: 0
+    readonly property int searchTab: Options.searchTab
+    onSearchTabChanged: searchTabs.choiceIndex = searchTab
 
-    Component.onCompleted: Options.searchTab = searchTab
+    Component.onCompleted: searchTabs.choiceIndex = searchTab
 
     Connections {
         target: Options
@@ -59,13 +60,14 @@ Item {
                     if (searchPage.searchTab === 2)
                         MusicApi.searchMvs(Options.searchText, 1, 20);
                     else
-                        MusicApi.searchSongs(Options.searchText, MusicApi.nowIndex, 1, 20);
+                        MusicApi.searchSongs(Options.searchText, searchPage.searchTab, 1, 20);
                     Options.exitIndex = 1;
                 }
             }
         }
 
         QBlurTapBar {
+            id: searchTabs
             x: 24
             y: 80
             z: 5
@@ -75,7 +77,6 @@ Item {
             rectXy: Qt.rect(0, 12, width, 40)
             blurSource: searchResult
             onTabChange: (index) => {
-                searchPage.searchTab = index
                 Options.searchTab = index
                 MusicApi.searchSongsResults.clear()
                 searchResult.scrollTop()

@@ -52,6 +52,8 @@ Rectangle {
     function doSearchSongsMessage(name: string): void {
         MusicApi.searchSongsResults.clear();
         Options.mainSearchInput.text = name;
+        Options.searchText = name;
+        Options.searchTab = 0;
         MusicApi.nowIndex = 0;
         mainContent.contentIndexed(6);
         MusicApi.searchSongs(name, MusicApi.nowIndex, 1, 20);

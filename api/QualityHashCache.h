@@ -33,6 +33,7 @@ private:
     {
         QString hq;
         QString sq;
+        quint64 lastSeen = 0;
     };
 
     static QString cachePath();
@@ -40,11 +41,14 @@ private:
     void save();
     void scheduleSave();
     void pruneIfNeeded();
+    QStringList oldestFirst() const;
+    void rebuildReverseIndex();
 
     QHash<QString, Alternates> m_alternates;
     QHash<QString, QString> m_baseOf;
     QTimer m_saveTimer;
     bool m_dirty = false;
+    quint64 m_lastSeen = 0;
 };
 
 #endif // QUALITYHASHCACHE_H
