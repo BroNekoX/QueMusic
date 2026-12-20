@@ -14,6 +14,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 #include <atomic>
 
+#include "MediaSidecar.h"
 #include "SearchResultModel.h"
 
 struct LocalFileEntry {
@@ -62,12 +63,18 @@ signals:
     void deleteProgress(quint64 gen, int processed, int total);
     void deleteFinished(quint64 gen, const QStringList &removed, const QStringList &failed);
     void searchBatch(quint64 searchGeneration, const QList<int> &rows);
-    void searchDone(quint64 searchGeneration, int total);
+    void searchDone(quint64 searchGeneration, int total, bool metadataComplete);
 
 private:
+    void scheduleEnrichment(quint64 gen);
+    void enrichBatch(quint64 gen);
+
     // 搜索索引，只在 worker 线程访问；下标与 UI 侧 m_entries 对应
     QList<LocalFileEntry> m_index;
     quint64 m_indexGeneration = 0;
+    qsizetype m_enrichedRows = 0;
+    QString m_coverCacheDir;
+    MediaSidecar::DirectoryIndex m_sidecars;
 };
 
 class LocalMusicScanner : public QAbstractListModel
@@ -160,7 +167,7 @@ private slots:
     void onWorkerDeleteProgress(quint64 gen, int processed, int total);
     void onWorkerDeleteFinished(quint64 gen, const QStringList &removed, const QStringList &failed);
     void onWorkerSearchBatch(quint64 searchGeneration, const QList<int> &rows);
-    void onWorkerSearchDone(quint64 searchGeneration, int total);
+    void onWorkerSearchDone(quint64 searchGeneration, int total, bool metadataComplete);
 
 private:
     void clearEntries();
@@ -183,4 +190,5 @@ private:
     SearchResultModel *m_searchResults = nullptr;
     QString m_searchText;
     bool m_searchActive = false;
+    bool m_searchNeedsRefresh = false;
 };
