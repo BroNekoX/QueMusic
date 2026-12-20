@@ -12,11 +12,11 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
@@ -76,7 +76,10 @@ QVariantMap readPlugin(const QString &path, const QString &fallbackType)
 
     const QString entry = QDir(path).absoluteFilePath(
         info.value(QStringLiteral("entry")).toString(QStringLiteral("plugin.qml")));
-    if (!QFileInfo::exists(entry))
+    const QFileInfo entryInfo(entry);
+    const QString canonicalDir = QFileInfo(path).canonicalFilePath();
+    if (!entryInfo.isFile() || canonicalDir.isEmpty()
+        || !entryInfo.canonicalFilePath().startsWith(canonicalDir + QLatin1Char('/')))
         return {};
 
     QString type = info.value(QStringLiteral("type")).toString().toLower();
@@ -102,30 +105,6 @@ QVariantMap readPlugin(const QString &path, const QString &fallbackType)
         {QStringLiteral("path"), path},
         {QStringLiteral("builtin"), false},
     };
-}
-
-bool copyFolder(const QString &from, const QString &to)
-{
-    if (!QDir().mkpath(to))
-        return false;
-    QDirIterator it(from, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-    const QDir base(from);
-    while (it.hasNext()) {
-        const QString src = it.next();
-        const QString dst = to + QLatin1Char('/') + base.relativeFilePath(src);
-        if (QFileInfo(src).isDir()) {
-            if (!QDir().mkpath(dst))
-                return false;
-            continue;
-        }
-        if (!QDir().mkpath(QFileInfo(dst).absolutePath()))
-            return false;
-        if (QFile::exists(dst) && !QFile::remove(dst))
-            return false;
-        if (!QFile::copy(src, dst))
-            return false;
-    }
-    return true;
 }
 
 } // namespace
@@ -330,19 +309,6 @@ void PluginStore::selectLyrics(const QString &id)
     emit lyricsChanged();
 }
 
-QString PluginStore::installInto(const QString &folder, const QString &id)
-{
-    const QString root = pluginsRoot();
-    if (!QDir().mkpath(root))
-        return QStringLiteral("无法创建插件目录");
-    const QString to = root + QLatin1Char('/') + id;
-    if (QFileInfo::exists(to) && !QDir(to).removeRecursively())
-        return QStringLiteral("无法覆盖同名插件，请先删除");
-    if (!QDir().rename(folder, to))
-        return QStringLiteral("无法写入插件目录");
-    return {};
-}
-
 QString PluginStore::installZip(const QString &path)
 {
     QString local = path;
@@ -396,18 +362,34 @@ QString PluginStore::installArchive(const QByteArray &archive, const QString &id
     if (id.isEmpty())
         return QStringLiteral("插件 id 无效");
 
-    const QString stage = root + QStringLiteral("/.install-") + id;
-    QDir(stage).removeRecursively();
-    if (!copyFolder(source, stage)) {
-        QDir(stage).removeRecursively();
-        return QStringLiteral("复制插件文件失败");
+    if (id.endsWith(QLatin1Char('.')) || id.compare(QLatin1String("lyrics"), Qt::CaseInsensitive) == 0
+        || id.compare(QLatin1String("function"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("插件 id 与保留目录冲突");
+    if (readPlugin(source, QStringLiteral("function")).isEmpty())
+        return QStringLiteral("插件清单、API 版本或入口文件无效");
+
+    QLockFile lock(QDir(root).filePath(QStringLiteral(".plugins.lock")));
+    if (!lock.tryLock())
+        return QStringLiteral("其他插件安装正在进行，请稍后重试");
+
+    const QString target = QDir(root).filePath(id);
+    const QString backup = temp.filePath(QStringLiteral("previous"));
+    const QFileInfo current(target);
+    if (current.isSymLink() || current.isJunction() || (current.exists() && !current.isDir()))
+        return QStringLiteral("插件目录无法安全替换");
+    const bool replacing = current.exists();
+    QDir fs;
+    if (replacing && !fs.rename(target, backup))
+        return QStringLiteral("无法备份旧插件");
+
+    if (!fs.rename(source, target)) {
+        if (replacing && !fs.rename(backup, target)) {
+            temp.setAutoRemove(false);
+            return QStringLiteral("无法恢复旧插件，备份保留在：%1").arg(backup);
+        }
+        return QStringLiteral("无法写入插件目录");
     }
 
-    const QString result = installInto(stage, id);
-    if (!result.isEmpty()) {
-        QDir(stage).removeRecursively();
-        return result;
-    }
     rescan();
     return {};
 }

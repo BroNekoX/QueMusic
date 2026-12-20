@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 QueMusic Contributors
 #include "CoverHelper.h"
 #include "DbService.h"
+#include "Config.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -9,7 +10,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHash>
+#include <QImage>
 #include <QMultiMap>
 #include <QCryptographicHash>
 #include <QJsonDocument>
@@ -45,6 +48,37 @@ QString metadataCacheKey(const QFileInfo &fi)
 // 旧版带尺寸后缀的缓存名，如 cover-<sha1>-64.jpg
 const QRegularExpression kSizedCoverName(
     QStringLiteral("^cover-[0-9a-f]{40}-\\d+\\.(?:jpg|png)$"));
+
+const QRegularExpression kCoverName(
+    QStringLiteral("^cover-[0-9a-f]{40}(?:-\\d+)?\\.(?:jpg|png)$"));
+
+bool isCoverCacheDir(const QString &path)
+{
+    const QFileInfo dir(path);
+    return QDir::isAbsolutePath(path) && dir.isDir() && dir.isReadable()
+           && !dir.isSymLink() && !dir.isJunction()
+           && dir.fileName() == QLatin1String("QueMusic-CoverCache");
+}
+
+QString coverCacheDirFor(const QString &folder)
+{
+    const QString base = folder.isEmpty() ? DbService::cacheDir() : folder;
+    if (!QDir::isAbsolutePath(base))
+        return {};
+    return QDir(base).filePath(QStringLiteral("QueMusic-CoverCache"));
+}
+
+QFileInfoList coverCacheFiles(const QString &path)
+{
+    QFileInfoList result;
+    if (!isCoverCacheDir(path))
+        return result;
+    for (const QFileInfo &file : QDir(path).entryInfoList(QDir::Files | QDir::NoSymLinks)) {
+        if (kCoverName.match(file.fileName()).hasMatch())
+            result.append(file);
+    }
+    return result;
+}
 
 // TagLib 字符串统一转 UTF-8，避免中文乱码
 QString tagToQString(const TagLib::String &value)
@@ -85,9 +119,28 @@ QString localPathFromSource(const QString &sourcePath)
 
 CoverHelper::CoverHelper(QObject *parent)
     : QObject(parent)
-    , m_cacheDir(DbService::cacheDir())
 {
-    QDir().mkpath(m_cacheDir);
+}
+
+QString CoverHelper::cacheDir()
+{
+    return coverCacheDirFor(Config::instance()->cacheUrl());
+}
+
+bool CoverHelper::selectCacheFolder(const QUrl &folder)
+{
+    const QString path = folder.toLocalFile();
+    if (!QDir::isAbsolutePath(path) || !QFileInfo(path).isDir())
+        return false;
+
+    const QString storage = coverCacheDirFor(path);
+    const QFileInfo dir(storage);
+    if (dir.isSymLink() || dir.isJunction() || !QDir().mkpath(storage)
+        || !isCoverCacheDir(storage) || !QFileInfo(storage).isWritable())
+        return false;
+
+    Config::instance()->set_cacheUrl(QDir::cleanPath(path));
+    return true;
 }
 
 QString CoverHelper::findLocalCover(const QString &sourcePath)
@@ -155,6 +208,16 @@ QString CoverHelper::readCoverFromTag(const QString &sourcePath, const QString &
         return QString();
     }
 
+    const QFileInfo dir(cacheDir);
+    if (!QDir::isAbsolutePath(cacheDir) || dir.isSymLink() || dir.isJunction()
+        || !QDir().mkpath(cacheDir) || !isCoverCacheDir(cacheDir)) {
+        if (metaOut)
+            *metaOut = readMetadata(fi);
+        if (failedOut)
+            *failedOut = true;
+        return {};
+    }
+
     // 一首歌只有一个封面缓存文件（JPEG，写不出去才退 PNG），与用途无关
     const QString base = cacheDir + QStringLiteral("/cover-") + metadataCacheKey(fi);
     const QString cachedJpg = base + QStringLiteral(".jpg");
@@ -164,13 +227,6 @@ QString CoverHelper::readCoverFromTag(const QString &sourcePath, const QString &
         if (metaOut)
             *metaOut = readMetadata(fi);
         return QUrl::fromLocalFile(hasJpg ? cachedJpg : cachedPng).toString();
-    }
-
-    if (!QDir().mkpath(cacheDir)) {
-        qWarning() << "[cover] 缓存目录不可用:" << cacheDir;
-        if (failedOut)
-            *failedOut = true;
-        return QString();
     }
 
     const QByteArray encodedPath = QFile::encodeName(localPath);
@@ -270,7 +326,7 @@ QString CoverHelper::findEmbeddedCover(const QString &sourcePath)
     const QString localPath = localPathFromSource(sourcePath);
     if (!QFileInfo(localPath).isFile())
         return QString();
-    return readCoverFromTag(localPath, m_cacheDir);
+    return readCoverFromTag(localPath, cacheDir());
 }
 
 QString CoverHelper::cachedCover(const QString &sourcePath) const
@@ -278,7 +334,10 @@ QString CoverHelper::cachedCover(const QString &sourcePath) const
     const QFileInfo fi(localPathFromSource(sourcePath));
     if (!fi.isFile())
         return QString();
-    const QString base = m_cacheDir + QStringLiteral("/cover-") + metadataCacheKey(fi);
+    const QString dir = cacheDir();
+    if (!isCoverCacheDir(dir))
+        return {};
+    const QString base = dir + QStringLiteral("/cover-") + metadataCacheKey(fi);
     for (const QString &ext : {QStringLiteral(".jpg"), QStringLiteral(".png")}) {
         const QString path = base + ext;
         if (QFileInfo::exists(path))
@@ -290,7 +349,7 @@ QString CoverHelper::cachedCover(const QString &sourcePath) const
 void CoverHelper::findEmbeddedCoverAsync(const QString &sourcePath)
 {
     const QString localPath = localPathFromSource(sourcePath);
-    const QString cacheDir = m_cacheDir;
+    const QString cachePath = cacheDir();
 
     auto *watcher = new QFutureWatcher<QString>(this);
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, sourcePath]() {
@@ -299,8 +358,8 @@ void CoverHelper::findEmbeddedCoverAsync(const QString &sourcePath)
         // 空结果也要回传：QML 据此决定保留 json 封面还是回退占位图
         emit localCoverReady(sourcePath, coverUrl);
     });
-    watcher->setFuture(QtConcurrent::run([localPath, cacheDir]() {
-        return readCoverFromTag(localPath, cacheDir);
+    watcher->setFuture(QtConcurrent::run([localPath, cachePath]() {
+        return readCoverFromTag(localPath, cachePath);
     }));
 }
 
@@ -362,13 +421,19 @@ CoverHelper::Metadata CoverHelper::metadataFromTag(TagLib::FileRef &ref)
     return meta;
 }
 
-void CoverHelper::clearCache()
+bool CoverHelper::clearCache()
 {
-    QDir dir(m_cacheDir);
-    if (dir.exists())
-        dir.removeRecursively();
-    if (!dir.mkpath(m_cacheDir))
-        qWarning() << "！无法重新创建缓存目录:" << m_cacheDir;
+    const QString path = cacheDir();
+    const QFileInfo dir(path);
+    if (path.isEmpty() || dir.isSymLink() || dir.isJunction()
+        || (dir.exists() && !isCoverCacheDir(path)))
+        return false;
+
+    bool ok = true;
+    for (const QFileInfo &file : coverCacheFiles(path)) {
+        if (!isCoverCacheDir(path) || !QFile::remove(file.absoluteFilePath()))
+            ok = false;
+    }
 
     // 文件删了，DB 里存的封面路径就成了死链：清掉引用并标记未提取，下次打开列表时重新提取
     DbService::instance()->submit([](QSqlDatabase &db) {
@@ -376,14 +441,7 @@ void CoverHelper::clearCache()
         if (!query.exec(QStringLiteral("UPDATE songs SET tagged = 0, tag_cover = ''")))
             qWarning() << "！无法在数据库重设封面缓存:" << query.lastError().text();
     });
-}
-
-void CoverHelper::setCacheDir(const QString &path)
-{
-    if (path.isEmpty() || path == m_cacheDir) return;
-    m_cacheDir = path;
-    if (!QDir().mkpath(m_cacheDir))
-        qWarning() << "Failed to create cache directory:" << m_cacheDir;
+    return ok;
 }
 
 // 放到线程池：启动时会调用一次，不能占着 UI 线程
@@ -392,16 +450,12 @@ void CoverHelper::pruneCache(int maxMB)
 {
     if (maxMB <= 0)
         return;
-    const QString cacheDir = m_cacheDir;
-    (void)QtConcurrent::run([cacheDir, maxMB] {
-        QDir dir(cacheDir);
-        if (!dir.exists())
-            return;
-
+    const QString cachePath = cacheDir();
+    (void)QtConcurrent::run([cachePath, maxMB] {
         const qint64 limit = qint64(maxMB) * 1024 * 1024;
         QMultiMap<qint64, QFileInfo> entries;
         qint64 total = 0;
-        const QFileInfoList files = dir.entryInfoList(QDir::Files);
+        const QFileInfoList files = coverCacheFiles(cachePath);
         for (const QFileInfo &fi : files) {
             total += fi.size();
             entries.insert(fi.lastModified().toMSecsSinceEpoch(), fi);
@@ -411,8 +465,10 @@ void CoverHelper::pruneCache(int maxMB)
             auto it = entries.begin();
             const QFileInfo fi = it.value();
             entries.erase(it);
-            total -= fi.size();
-            QFile::remove(fi.absoluteFilePath());
+            if (!isCoverCacheDir(cachePath))
+                return;
+            if (QFile::remove(fi.absoluteFilePath()))
+                total -= fi.size();
         }
     });
 }

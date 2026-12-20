@@ -58,6 +58,7 @@ public:
 
 signals:
     void downloadDirChanged();
+    void trashFailed(const QString &message);
     void countChanged();
 
 private:

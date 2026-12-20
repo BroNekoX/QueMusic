@@ -721,12 +721,10 @@ QScrollView {
                         id: cacheFolderDialog
                         title: "选择缓存目录"
                         onAccepted: {
-                            let p = cacheFolderDialog.selectedFolder.toString();
-                            if (p.indexOf("file:///") === 0)
-                                p = p.substring(8);
-                            Config.cacheUrl = p;
-                            Playback.coverHelper.setCacheDir(p);
-                            Options.warned("已设置封面缓存目录", 1);
+                            if (Playback.coverHelper.selectCacheFolder(cacheFolderDialog.selectedFolder))
+                                Options.warned("已设置封面缓存目录", 1);
+                            else
+                                Options.warned("无法在该位置创建专用封面缓存目录", 2);
                         }
                     }
                 }
@@ -751,10 +749,11 @@ QScrollView {
                         borderWidth: 2
                         text: "清理"
                         onClicked: {
-                            Playback.coverHelper.clearCache();
-                            // 清缓存时 DB 引用已作废，重载列表以丢弃界面上的死链路径
+                            if (Playback.coverHelper.clearCache())
+                                Options.warned("已清除图片缓存", 1);
+                            else
+                                Options.warned("未能清除全部图片缓存", 2);
                             Songs.reload();
-                            Options.warned("已清除图片缓存", 1);
                         }
                     }
                     bottomLine: false

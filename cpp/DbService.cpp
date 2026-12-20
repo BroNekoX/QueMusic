@@ -7,14 +7,18 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QThread>
+#include <QUuid>
 
 #include <atomic>
+#include <optional>
 
 namespace {
 
@@ -207,8 +211,12 @@ QString DbService::dataDir()
             chosen = preferred;
 
         const QString target = chosen + QStringLiteral("/player_data.db");
-        if (chosen != preferred && !QFile::exists(target))
-            migrateFrom(preferred + QStringLiteral("/player_data.db"), target);
+        const QString original = preferred + QStringLiteral("/player_data.db");
+        if (chosen != preferred && !QFile::exists(target) && QFile::exists(original)
+            && !migrateFrom(original, target)) {
+            // 避免用一个新空库遮住仍可读取的旧库，下次启动可再次迁移。
+            chosen = preferred;
+        }
 
         qInfo() << "[db] 数据目录:" << chosen;
         return chosen;
@@ -218,55 +226,80 @@ QString DbService::dataDir()
 
 bool DbService::dbWritable(const QString &dbPath)
 {
+    // 未建库时在同一目录写入独立探测库，给旧库迁移保留目标路径。
+    const QFileInfo target(dbPath);
+    const bool exists = target.exists();
+    std::optional<QTemporaryDir> scratch;
+    if (!exists) {
+        scratch.emplace(target.absoluteDir().filePath(QStringLiteral(".db-probe-XXXXXX")));
+        if (!scratch->isValid())
+            return false;
+    }
+
     const QString name = QStringLiteral("writable_probe");
     bool ok = false;
     {
         QSqlDatabase probe = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
-        probe.setDatabaseName(dbPath);
+        probe.setDatabaseName(exists ? dbPath : scratch->filePath(QStringLiteral("probe.db")));
+        probe.setConnectOptions(QStringLiteral("QSQLITE_BUSY_TIMEOUT=3000"));
         if (probe.open()) {
             QSqlQuery q(probe);
-            ok = q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS w (x INTEGER)"))
-                 && q.exec(QStringLiteral("DROP TABLE w"));
+            if (!exists) {
+                ok = q.exec(QStringLiteral("CREATE TABLE probe (value INTEGER)"));
+            } else if (q.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+                const QString probeTable = QUuid::createUuid().toString(QUuid::Id128);
+                ok = q.exec(QStringLiteral("CREATE TABLE probe_%1 (value INTEGER)").arg(probeTable));
+                ok = q.exec(QStringLiteral("ROLLBACK")) && ok;
+            }
         }
-        probe.close();
     }
     QSqlDatabase::removeDatabase(name);
     return ok;
 }
 
-void DbService::migrateFrom(const QString &oldDbPath, const QString &newDbPath)
+bool DbService::migrateFrom(const QString &oldDbPath, const QString &newDbPath)
 {
-    if (oldDbPath == newDbPath || !QFile::exists(oldDbPath) || QFile::exists(newDbPath))
-        return;
+    if (QFile::exists(newDbPath))
+        return true;
+    if (!QFile::exists(oldDbPath))
+        return false;
 
-    int favoriteRows = -1;
-    int playlistRows = -1;
+    const QDir targetDir = QFileInfo(newDbPath).absoluteDir();
+    QTemporaryDir stage(targetDir.filePath(QStringLiteral(".db-migrate-XXXXXX")));
+    if (!stage.isValid()) {
+        qWarning() << "[db] 无法创建迁移暂存目录:" << targetDir.absolutePath();
+        return false;
+    }
+    const QString snapshot = stage.filePath(QStringLiteral("snapshot.db"));
+    const QString connection = QStringLiteral("migrate_snapshot");
+    bool saved = false;
     {
-        QSqlDatabase old = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
-                                                     QStringLiteral("migrate_probe"));
+        QSqlDatabase old = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
         old.setDatabaseName(oldDbPath);
-        old.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        old.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=3000"));
         if (old.open()) {
+            // 通过 SQLite 写入一致性快照，包含尚未 checkpoint 的 WAL 内容。
             QSqlQuery q(old);
-            if (q.exec(QStringLiteral("SELECT count(*) FROM favorites")) && q.next())
-                favoriteRows = q.value(0).toInt();
-            if (q.exec(QStringLiteral("SELECT count(*) FROM playlists")) && q.next())
-                playlistRows = q.value(0).toInt();
+            if (q.prepare(QStringLiteral("VACUUM INTO ?"))) {
+                q.addBindValue(snapshot);
+                saved = q.exec();
+            }
+            if (!saved)
+                qWarning() << "[db] 无法创建旧库快照:" << q.lastError().text();
+        } else {
+            qWarning() << "[db] 无法读取旧库:" << old.lastError().text();
         }
-        old.close();
-        QSqlDatabase::removeDatabase(QStringLiteral("migrate_probe"));
     }
+    QSqlDatabase::removeDatabase(connection);
 
-    if (favoriteRows <= 0 && playlistRows <= 0)
-        return;
-
-    if (QFile::copy(oldDbPath, newDbPath)) {
-        qWarning() << "[db] 已把旧数据搬到可写目录:" << newDbPath
-                   << "收藏条数:" << favoriteRows << "保存列表数:" << playlistRows;
-        qWarning() << "[db] 旧库仍留在:" << oldDbPath;
-    } else {
-        qWarning() << "[db] 旧库搬迁失败，源:" << oldDbPath << "目标:" << newDbPath;
+    if (saved && QFile::rename(snapshot, newDbPath)) {
+        qInfo() << "[db] 已复制旧数据库，源:" << oldDbPath << "目标:" << newDbPath;
+        return true;
     }
+    if (QFileInfo::exists(newDbPath))
+        return true; // 并发启动的另一进程可能已完成迁移。
+    qWarning() << "[db] 旧库迁移失败，源:" << oldDbPath << "目标:" << newDbPath;
+    return false;
 }
 
 QString DbService::cacheDir()

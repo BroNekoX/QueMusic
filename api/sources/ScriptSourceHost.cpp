@@ -147,6 +147,7 @@ QVariantMap shapeMusicInfo(QVariantMap detail, const QVariantMap &args)
         detail.insert("backup_url", url);
     detail.insert("hash", args.value(ApiArg::Hash));
     detail.insert("type", args.value(ApiArg::Type));
+    detail.insert(ApiArg::PlayRequest, args.value(ApiArg::PlayRequest));
     if (url.isEmpty())
         detail.insert("url_unavailable", true);
     return detail;
@@ -354,12 +355,15 @@ void ScriptSourceWorker::drain()
 
 void ScriptSourceWorker::callNow(int source, const QString &action, const QVariantMap &args)
 {
+    auto fail = [&](int code, const QString &message) {
+        const QVariantMap error{{"error", code}, {"message", message}};
+        emit result(action, action == ApiAction::MusicInfo ? shapeMusicInfo(error, args) : error,
+                    source);
+    };
+
     Entry *entry = find(source);
     if (!entry) {
-        emit result(action, QVariantMap{
-            {"error", -1},
-            {"message", "plugin not found"}
-        }, source);
+        fail(-1, QStringLiteral("plugin not found"));
         return;
     }
 
@@ -378,21 +382,17 @@ void ScriptSourceWorker::callNow(int source, const QString &action, const QVaria
     if (!callable.isCallable()) {
         qWarning() << "[sources] 插件缺少函数:" << entry->file << action
                    << candidates.join(QLatin1Char('/'));
-        emit result(action, QVariantMap{
-            {"error", -3},
-            {"message", QStringLiteral("缺少函数: ") + action}
-        }, source);
+        fail(-3, QStringLiteral("缺少函数: ") + action);
         return;
     }
 
-    const QJSValue returned = callable.call({entry->js->toScriptValue(args)});
+    QVariantMap scriptArgs = args;
+    scriptArgs.remove(ApiArg::PlayRequest);
+    const QJSValue returned = callable.call({entry->js->toScriptValue(scriptArgs)});
     if (returned.isError()) {
         qWarning() << "[sources] 插件执行出错:" << entry->file << usedFunction
                    << returned.toString();
-        emit result(action, QVariantMap{
-            {"error", -2},
-            {"message", returned.toString()}
-        }, source);
+        fail(-2, returned.toString());
         return;
     }
 

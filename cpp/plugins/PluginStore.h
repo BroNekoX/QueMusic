@@ -59,7 +59,6 @@ private:
     void recomputeActive();
     void refreshLyrics();
     bool find(const QString &id, QVariantMap *info) const;
-    QString installInto(const QString &folder, const QString &id);
     static QString pluginsRoot();
     static QString sanitizeId(const QString &raw);
 

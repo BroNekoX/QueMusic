@@ -3,7 +3,6 @@
 #include "WebDavModel.h"
 
 #include "module/CoverHelper.h"
-#include "DbService.h"
 #include "MediaTypes.h"
 #include "WebDavCache.h"   // 已落地的封面按缓存的同一规则查
 
@@ -330,9 +329,9 @@ void WebDavModel::warmCovers()
             m_coverCache.clear();
         emit dataChanged(index(0), index(int(m_entries.size()) - 1), { LocalCoverRole });
     });
-    watcher->setFuture(QtConcurrent::run([pending]() {
+    const QString coverDir = CoverHelper::cacheDir();
+    watcher->setFuture(QtConcurrent::run([pending, coverDir]() {
         QHash<QString, QString> covers;
-        const QString coverDir = DbService::cacheDir();
         for (const QString &url : pending) {
             const QString local = WebDavCache::cachedAudioFor(url);
             if (local.isEmpty())

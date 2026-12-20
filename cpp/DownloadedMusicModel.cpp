@@ -184,18 +184,34 @@ void DownloadedMusicModel::removeFile(const QString &fileUrl)
     if (path.isEmpty())
         return;
 
-    auto *watcher = new QFutureWatcher<void>(this);
-    connect(watcher, &QFutureWatcher<void>::finished, this, [this, watcher] {
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
+        const QString error = watcher->result();
         watcher->deleteLater();
+        if (!error.isEmpty())
+            emit trashFailed(error);
         scheduleReload();
     });
-    watcher->setFuture(QtConcurrent::run([path] {
-        if (!QFile::moveToTrash(path) && !QFile::remove(path))
-            return;
+    watcher->setFuture(QtConcurrent::run([path]() -> QString {
+        QFile audio(path);
+        if (!audio.moveToTrash())
+            return tr("无法移入回收站：%1").arg(audio.errorString());
+
         const QFileInfo fi(path);
-        const QString base = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName();
-        QFile::remove(base + QStringLiteral(".json"));
-        QFile::remove(base + QStringLiteral(".lrc"));
+        const auto remaining = fi.absoluteDir().entryInfoList(QDir::Files);
+        for (const QFileInfo &other : remaining) {
+            if (MediaTypes::isAudioFile(other)
+                && other.completeBaseName().compare(fi.completeBaseName(), Qt::CaseInsensitive) == 0)
+                return {}; // 旧版配套文件以不带扩展名的文件名保存，可能仍被另一首歌使用。
+        }
+
+        const QString base = fi.absoluteDir().filePath(fi.completeBaseName());
+        for (const QString &suffix : {QStringLiteral(".json"), QStringLiteral(".lrc")}) {
+            QFile sidecar(base + suffix);
+            if (sidecar.exists() && !sidecar.moveToTrash())
+                return tr("音频已移入回收站，但无法移动配套文件：%1").arg(sidecar.errorString());
+        }
+        return {};
     }));
 }
 

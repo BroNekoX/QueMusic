@@ -49,11 +49,6 @@ Playback::Playback(QObject *parent)
 
     m_cover = new CoverHelper(this);
     QQmlEngine::setObjectOwnership(m_cover, QQmlEngine::CppOwnership);
-    if (!config->cacheUrl().isEmpty())
-        m_cover->setCacheDir(config->cacheUrl());
-    connect(config, &Config::cacheUrlChanged, this, [this, config] {
-        m_cover->setCacheDir(config->cacheUrl());
-    });
     connect(&m_queue, &QueueModel::countChanged, this, &Playback::countChanged);
 
     if (isUiClient()) {
@@ -783,6 +778,7 @@ void Playback::adoptAuto(int index, const QString &path)
     }
 
     if (m_api) {
+        m_api->invalidatePlayRequest();
         m_api->setLyricsData({});
         m_api->setLyricsTranslate({});
     }

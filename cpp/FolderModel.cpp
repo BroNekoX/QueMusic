@@ -565,10 +565,10 @@ void SongModel::enrichBatch()
         enrichBatch();
     });
 
-    watcher->setFuture(QtConcurrent::run([slice, paths] {
+    const QString cacheDir = CoverHelper::cacheDir();
+    watcher->setFuture(QtConcurrent::run([slice, paths, cacheDir] {
         QList<EnrichResult> out;
         out.reserve(slice.size());
-        const QString cacheDir = DbService::cacheDir();
         for (int i = 0; i < slice.size(); ++i) {
             EnrichResult result;
             result.row = slice.at(i);
