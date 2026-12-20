@@ -27,6 +27,23 @@ Item {
         nameRole: "title"
     }
 
+    function showRemovalResult(removedCount: int, error: string, unit: string): void {
+        if (error !== "")
+            Options.warned(error, 0)
+        else if (removedCount > 0)
+            Options.warned("已取消收藏 " + removedCount + " " + unit, 1)
+        else
+            Options.warned("没有需要取消收藏的项目", 0)
+    }
+
+    Connections {
+        target: FavoritePlaylists
+        function onCountChanged(): void { favouritePage.chooseIndex = [] }
+        function onRemoveFavoritesFinished(removedCount: int, error: string): void {
+            favouritePage.showRemovalResult(removedCount, error, "个歌单")
+        }
+    }
+
     // 打开收藏夹：切到该夹歌曲并滑出歌曲窗口
     function openFavoriteFolder(folderId: int, name: string): void {
         FavoriteSongs.folderId = folderId
@@ -502,17 +519,23 @@ Item {
                     buttonColor: "#fa4642"
                     textColor: "#ffffff"
                     text: "取消收藏"
-                    onClicked: Options.dialog.openSimpleDialog("取消收藏",
-                        "将取消收藏选中的 " + favouritePage.chooseIndex.length + " 个歌单",
-                        function() {
-                            const total = favouritePage.chooseIndex.length;
-                            for(let i = 0; i < total; i++) {
-                                const r = listSort.at(favouritePage.chooseIndex[i]);
-                                if (r) FavoritePlaylists.removeFavorite(r.id, "playlist", r.source);
-                            }
-                            favouritePage.chooseIndex = [];
-                            Options.warned("已取消收藏 " + total + " 个歌单", 1);
-                        })
+                    enabled: favouritePage.chooseIndex.length > 0 && !FavoritePlaylists.loading
+                    onClicked: {
+                        const entries = []
+                        for (const index of favouritePage.chooseIndex) {
+                            const item = listSort.at(index)
+                            if (item)
+                                entries.push({ id: item.id, source: item.source })
+                        }
+                        if (entries.length === 0)
+                            return
+                        Options.dialog.openSimpleDialog("取消收藏",
+                            "将取消收藏选中的 " + entries.length + " 个歌单",
+                            function() {
+                                FavoritePlaylists.removeFavorites(entries, "playlist")
+                                favouritePage.chooseIndex = []
+                            })
+                    }
                 }
                 QButton {
                     shadowEnabled: false
@@ -586,6 +609,14 @@ Item {
                 nameRole: "title"
             }
 
+            Connections {
+                target: FavoriteSongs
+                function onCountChanged(): void { songFavListMusic.chooseIndex = [] }
+                function onRemoveFavoritesFinished(removedCount: int, error: string): void {
+                    favouritePage.showRemovalResult(removedCount, error, "首歌曲")
+                }
+            }
+
             // 全部加入播放列表，play=true 时立即播放
             function playAll(play: bool): void {
                 const total = FavoriteSongs.count
@@ -606,15 +637,17 @@ Item {
             }
 
             function removeChosen(): void {
-                const total = songFavListMusic.chooseIndex.length
-                if (total === 0) return
-                for (let i = 0; i < total; i++) {
-                    const item = favSongSort.at(songFavListMusic.chooseIndex[i])
-                    if (item) FavoriteSongs.removeFavorite(item.id, "song", item.source)
+                const entries = []
+                for (const index of songFavListMusic.chooseIndex) {
+                    const item = favSongSort.at(index)
+                    if (item)
+                        entries.push({ id: item.id, source: item.source })
                 }
+                if (entries.length === 0)
+                    return
+                FavoriteSongs.removeFavorites(entries, "song")
                 songFavListMusic.chooseIndex = []
                 songFavListMusic.setMode = 0
-                Options.warned("已取消收藏 " + total + " 首歌曲", 1)
             }
 
             readonly property bool allChosen: (FavoriteSongs.count > 0
@@ -682,6 +715,7 @@ Item {
                         parent: favSortBtn
                         onClicked: (i) => {
                             favSongSort.selectMenu(i)
+                            songFavListMusic.chooseIndex = []
                             favSongView.scrollTop()
                         }
                     }
@@ -871,6 +905,7 @@ Item {
                         buttonColor: "#fa4642"
                         textColor: "#ffffff"
                         text: "取消收藏"
+                        enabled: songFavListMusic.chooseIndex.length > 0 && !FavoriteSongs.loading
                         onClicked: songFavContent.removeChosen()
                     }
                     QButton {

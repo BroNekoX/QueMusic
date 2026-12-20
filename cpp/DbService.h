@@ -25,7 +25,8 @@ public:
 
     void submit(Job job);
 
-    static void markWriteFailed(const QSqlError &error);
+    // 返回 true 时，当前数据库任务会在重连后重试一次。
+    static bool markWriteFailed(const QSqlError &error);
 
     template <typename F>
     static void post(QObject *target, F &&fn)
