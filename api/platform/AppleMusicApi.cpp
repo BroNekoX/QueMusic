@@ -176,7 +176,7 @@ void AppleMusicApi::search(const QString &term, const QString &entity, int page,
 void AppleMusicApi::onSearchSongs(const QString &keyword, int type, int page, int pageSize)
 {
     if (type == 3) {
-        onSearchLyrics(keyword, page, pageSize);
+        emit resultReady(ApiAction::SearchSongs, ApiCommon::listResult({}), Source);
         return;
     }
     search(keyword, type == 0 ? "song" : "album", page, pageSize, ApiAction::SearchSongs);

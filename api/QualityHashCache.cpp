@@ -8,14 +8,16 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <algorithm>
+
 namespace {
 constexpr int kMaxEntries = 5000;
-constexpr int kMaxReverseEntries = 20000;
 constexpr int kSaveDelayMs = 1500;
 }
 
@@ -56,18 +58,22 @@ void QualityHashCache::load()
             if (base.isEmpty() || alt.isEmpty() || alt == base) continue;
             Alternates &alternates = m_alternates[base];
             (hq ? alternates.hq : alternates.sq) = alt;
-            m_baseOf.insert(alt, base);
+            alternates.lastSeen = ++m_lastSeen;
         }
     };
     loadSection(root.value("hq").toObject(), true);
     loadSection(root.value("sq").toObject(), false);
+    for (const QJsonValue &value : root.value("order").toArray()) {
+        const auto it = m_alternates.find(value.toString());
+        if (it != m_alternates.end())
+            it->lastSeen = ++m_lastSeen;
+    }
+    pruneIfNeeded();
+    rebuildReverseIndex();
 }
 
 void QualityHashCache::remember(const QVariantList &items)
 {
-    if (items.isEmpty() || m_alternates.size() > kMaxEntries)
-        return;
-
     bool changed = false;
     for (const QVariant &value : items) {
         const QVariantMap item = value.toMap();
@@ -77,20 +83,22 @@ void QualityHashCache::remember(const QVariantList &items)
         const QString hq = item.value(ApiCommon::kHashHq).toString();
         const QString sq = item.value(ApiCommon::kHashSq).toString();
         Alternates alternates = m_alternates.value(base);
-        if (!hq.isEmpty() && hq != base && alternates.hq != hq) {
+        if (!hq.isEmpty() && hq != base)
             alternates.hq = hq;
-            m_baseOf.insert(hq, base);
-            changed = true;
-        }
-        if (!sq.isEmpty() && sq != base && alternates.sq != sq) {
+        if (!sq.isEmpty() && sq != base)
             alternates.sq = sq;
-            m_baseOf.insert(sq, base);
-            changed = true;
-        }
-        if (!alternates.hq.isEmpty() || !alternates.sq.isEmpty()) m_alternates.insert(base, alternates);
+        if (alternates.hq.isEmpty() && alternates.sq.isEmpty())
+            continue;
+        alternates.lastSeen = ++m_lastSeen;
+        m_alternates.insert(base, alternates);
+        changed = true;
     }
 
-    if (changed) { pruneIfNeeded(); scheduleSave(); }
+    if (changed) {
+        pruneIfNeeded();
+        rebuildReverseIndex();
+        scheduleSave();
+    }
 }
 
 QString QualityHashCache::resolve(const QString &hash, int quality) const
@@ -109,11 +117,27 @@ QString QualityHashCache::baseOf(const QString &hash, int source) const
     return source == ApiSource::Kugou ? m_baseOf.value(hash, hash) : hash;
 }
 
+QStringList QualityHashCache::oldestFirst() const
+{
+    auto keys = m_alternates.keys();
+    std::sort(keys.begin(), keys.end(), [this](const QString &lhs, const QString &rhs) {
+        return m_alternates.constFind(lhs)->lastSeen < m_alternates.constFind(rhs)->lastSeen;
+    });
+    return keys;
+}
+
 void QualityHashCache::pruneIfNeeded()
 {
-    if (m_baseOf.size() <= kMaxReverseEntries || m_alternates.isEmpty())
+    const auto excess = m_alternates.size() - kMaxEntries;
+    if (excess <= 0)
         return;
+    const auto keys = oldestFirst();
+    for (qsizetype i = 0; i < excess; ++i)
+        m_alternates.remove(keys.at(i));
+}
 
+void QualityHashCache::rebuildReverseIndex()
+{
     m_baseOf.clear();
     m_baseOf.reserve(m_alternates.size() * 2);
     for (auto it = m_alternates.constBegin(); it != m_alternates.constEnd(); ++it) {
@@ -144,6 +168,7 @@ void QualityHashCache::save()
     QJsonObject root;
     root.insert("hq", hq);
     root.insert("sq", sq);
+    root.insert("order", QJsonArray::fromStringList(oldestFirst()));
 
     QSaveFile file(cachePath());
     if (!file.open(QIODevice::WriteOnly))

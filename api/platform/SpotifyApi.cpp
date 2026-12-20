@@ -191,7 +191,7 @@ void SpotifyApi::search(const QString &keyword, int type, int page, int pageSize
 void SpotifyApi::onSearchSongs(const QString &keyword, int type, int page, int pageSize)
 {
     if (type == 3) {
-        onSearchLyrics(keyword, page, pageSize);
+        emit resultReady(ApiAction::SearchSongs, ApiCommon::listResult({}), Source);
         return;
     }
     search(keyword, type, page, pageSize, ApiAction::SearchSongs);

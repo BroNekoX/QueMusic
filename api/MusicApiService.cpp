@@ -555,28 +555,44 @@ void MusicApiService::sendResolved(const QString &action, const QVariantMap &arg
     provider->request(resolvedSource, action, args);
 }
 
+void MusicApiService::search(const QString &action, const QVariantMap &args, int source)
+{
+    if (const auto request = m_searchRequests.submit(action, args, source))
+        dispatchSearch(*request);
+}
+
+void MusicApiService::dispatchSearch(const SearchRequests::Request &request)
+{
+    beginRequest(request.action);
+    if (MusicSource *provider = m_registry.source(request.source))
+        provider->request(request.source, request.action, request.args);
+    else
+        handleResult(request.action, ApiCommon::listResult({}), request.source);
+}
+
 void MusicApiService::searchSongs(const QString &keyword, int type, int page, int pageSize,
                                   int source)
 {
-    send(ApiAction::SearchSongs, {{ApiArg::Keyword, keyword}, {ApiArg::Type, type}, {ApiArg::Page, page}, {ApiArg::PageSize, pageSize}}, source);
+    search(ApiAction::SearchSongs, {{ApiArg::Keyword, keyword}, {ApiArg::Type, type},
+           {ApiArg::Page, qMax(1, page)}, {ApiArg::PageSize, pageSize}}, resolveSource(source));
 }
 
 void MusicApiService::searchMvs(const QString &keyword, int page, int pageSize, int source)
 {
-    if (keyword.trimmed().isEmpty())
-        return;
-
     const int resolved = resolveSource(source);
-    if (!sourceSupportsMv(resolved)) {
+    if (keyword.trimmed().isEmpty() || !sourceSupportsMv(resolved)) {
+        if (page <= 1)
+            m_searchRequests.invalidate();
+        if (keyword.trimmed().isEmpty())
+            return;
         emit warned(QStringLiteral("%1 暂不支持 MV，试试酷狗 / 网易云 / QQ音乐 / 哔哩哔哩")
                         .arg(sourceNameOf(resolved)),
                     2);
         return;
     }
-    send(ApiAction::SearchMvs,
-         {{ApiArg::Keyword, keyword}, {ApiArg::Page, qMax(1, page)},
-          {ApiArg::PageSize, qBound(1, pageSize, 50)}},
-         source);
+    search(ApiAction::SearchMvs,
+           {{ApiArg::Keyword, keyword}, {ApiArg::Page, qMax(1, page)},
+            {ApiArg::PageSize, qBound(1, pageSize, 50)}}, resolved);
 }
 
 QVariantMap MusicApiService::pickBestMv(const QVariantList &items, const QString &title,
@@ -1274,6 +1290,20 @@ void MusicApiService::onIpcEvent(const QString &event, const QCborMap &payload)
 
 void MusicApiService::handleResult(const QString &action, const QVariant &data, int source)
 {
+    std::optional<SearchRequests::Request> followUp;
+    if (action == ApiAction::SearchSongs || action == ApiAction::SearchMvs) {
+        const auto search = m_searchRequests.complete(action, source);
+        if (!search)
+            return;
+        followUp = search->followUp;
+        if (!search->current) {
+            endRequest(action);
+            if (followUp)
+                dispatchSearch(*followUp);
+            return;
+        }
+    }
+
     const QString prefix = action + QLatin1Char('|') + QString::number(source) + QLatin1Char('|');
     for (auto it = m_inflight.begin(); it != m_inflight.end();) {
         if (it.key().startsWith(prefix))
@@ -1298,6 +1328,8 @@ void MusicApiService::handleResult(const QString &action, const QVariant &data, 
 
     if (!m_router->route(action, data, source))
         qWarning() << "MusicApiService: 未知消息类型:" << action;
+    if (followUp)
+        dispatchSearch(*followUp);
 }
 
 void MusicApiService::setLocalLyrics()

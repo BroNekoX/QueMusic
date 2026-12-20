@@ -2,6 +2,7 @@
 // Copyright (c) 2026 QueMusic Contributors
 
 #include "LocalMedia.h"
+#include "MediaSidecar.h"
 
 #include "LocalLyricsReader.h"
 
@@ -108,9 +109,7 @@ bool embedCover(TagLib::File *file, const QByteArray &data)
 
 QString sidecarPath(const QString &path, const char *suffix)
 {
-    const QFileInfo info(path);
-    return info.absolutePath() + QLatin1Char('/') + info.completeBaseName()
-           + QLatin1String(suffix);
+    return MediaSidecar::existingPath(QFileInfo(path), QString::fromLatin1(suffix));
 }
 
 } // namespace
@@ -130,7 +129,7 @@ QVariantMap LocalMedia::readMetadata(const QString &filePath)
 
     // 与音频同名的 .json 是应用自己的元数据 sidecar，优先使用。
     QFile sidecar(sidecarPath(path, ".json"));
-    if (sidecar.open(QIODevice::ReadOnly)) {
+    if (!sidecar.fileName().isEmpty() && sidecar.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(sidecar.readAll());
         if (doc.isObject())
             return doc.object().toVariantMap();
@@ -200,7 +199,7 @@ QString LocalMedia::readLyricsText(const QString &filePath)
         return QString();
 
     QFile sidecar(sidecarPath(path, ".lrc"));
-    if (sidecar.open(QIODevice::ReadOnly))
+    if (!sidecar.fileName().isEmpty() && sidecar.open(QIODevice::ReadOnly))
         return QString::fromUtf8(sidecar.readAll());
 
     const QByteArray encoded = QFile::encodeName(path);
@@ -261,7 +260,7 @@ QString LocalMedia::coverHint(const QString &filePath)
 
     QString hint;
     QFile file(sidecarPath(path, ".json"));
-    if (file.open(QIODevice::ReadOnly)) {
+    if (!file.fileName().isEmpty() && file.open(QIODevice::ReadOnly)) {
         const QVariantMap meta = QJsonDocument::fromJson(file.readAll()).object().toVariantMap();
         hint = meta.value("cover").toString();
     }

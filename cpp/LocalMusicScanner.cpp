@@ -26,34 +26,39 @@ QString toLocalPath(const QString &raw)
 }
 } // namespace
 
-void LocalScanWorker::run()
+void LocalScanWorker::run(const ScanRequest &request)
 {
-    cancel.store(false);
+    const quint64 gen = request.generation;
+    const auto cancelled = [this, gen] { return generation.load() != gen; };
+    if (cancelled())
+        return;
+
     m_index.clear();
-    const QString path = folder;
+    m_indexGeneration = gen;
+    const QString &path = request.folder;
     if (path.isEmpty()) {
-        emit failed(generation.load(), QStringLiteral("empty folder"));
+        emit failed(gen, QStringLiteral("empty folder"));
         return;
     }
     QDir dir(path);
     if (!dir.exists()) {
-        emit failed(generation.load(), path);
+        emit failed(gen, path);
         return;
     }
     QDir::Filters filters = QDir::Files | QDir::NoDotAndDotDot;
-    if (showDirs)
+    if (request.showDirs)
         filters |= QDir::Dirs;
     QDirIterator::IteratorFlags itFlags = QDirIterator::NoIteratorFlags;
-    if (recursive)
+    if (request.recursive)
         itFlags |= QDirIterator::Subdirectories;
-    QDirIterator it(dir.absolutePath(), nameFilters, filters, itFlags);
+    QDirIterator it(dir.absolutePath(), request.nameFilters, filters, itFlags);
 
     QList<LocalFileEntry> list;
     list.reserve(1024);
     int reported = 0;
     int count = 0;
     while (it.hasNext()) {
-        if (cancel.load())
+        if (cancelled())
             return;
         it.next();
         const QFileInfo fi = it.fileInfo();
@@ -65,11 +70,11 @@ void LocalScanWorker::run()
         list.append(e);
         if ((++count - reported) >= 200) {
             reported = count;
-            emit progress(generation.load(), count);
+            emit progress(gen, count);
         }
     }
-    const bool rev = sortReversed;
-    switch (sortField) {
+    const bool rev = request.sortReversed;
+    switch (request.sortField) {
     case 1:
         std::sort(list.begin(), list.end(), [rev](const LocalFileEntry &a, const LocalFileEntry &b) { return rev ? a.name > b.name : a.name < b.name; });
         break;
@@ -82,20 +87,21 @@ void LocalScanWorker::run()
     default:
         break;
     }
-    emit finished(generation.load(), list);
+    if (cancelled())
+        return;
     // 先按文件名交出搜索副本，扫描一结束就能搜
     m_index = list;
+    emit finished(gen, list);
 
     // 元数据富集：同线程逐文件一次 TagLib，按 50 个一批回传，UI 渐进刷新
-    const quint64 gen = generation.load();
     const int total = list.size();
     int chunkStart = 0;
     for (int i = 0; i < total; ++i) {
-        if (cancel.load())
+        if (cancelled())
             return;
         CoverHelper::Metadata meta;
         LocalFileEntry &e = list[i];
-        e.coverUrl = CoverHelper::readCoverFromTag(e.path, cacheDir, &meta);
+        e.coverUrl = CoverHelper::readCoverFromTag(e.path, request.cacheDir, &meta);
         e.title = meta.title;
         e.artist = meta.artist;
         e.duration = meta.duration;
@@ -116,7 +122,7 @@ void LocalScanWorker::search(const QString &needle, quint64 searchGeneration)
     if (searchGeneration != latestSearchGeneration.load(std::memory_order_acquire))
         return;
     const int total = m_index.size();
-    if (needle.isEmpty() || total == 0) {
+    if (needle.isEmpty() || total == 0 || m_indexGeneration != generation.load()) {
         emit searchDone(searchGeneration, 0);
         return;
     }
@@ -221,8 +227,8 @@ LocalMusicScanner::LocalMusicScanner(QObject *parent)
 
 LocalMusicScanner::~LocalMusicScanner()
 {
-    m_worker->cancel.store(true);
     m_worker->generation.fetch_add(1);
+    m_worker->latestSearchGeneration.fetch_add(1);
     m_thread.quit();
     m_thread.wait();
     delete m_worker;
@@ -308,6 +314,7 @@ void LocalMusicScanner::setFolder(const QUrl &folder)
     if (m_folder == folder)
         return;
     m_folder = folder;
+    clearEntries();
     emit folderChanged();
     startScan();
 }
@@ -355,7 +362,6 @@ void LocalMusicScanner::setSortReversed(bool v)
 void LocalMusicScanner::startScan()
 {
     clearSearch();
-    m_worker->cancel.store(true);
     const quint64 gen = m_generation.fetch_add(1) + 1;
     m_worker->generation.store(gen);
 
@@ -369,20 +375,16 @@ void LocalMusicScanner::startScan()
         return;
     }
 
-    m_worker->folder = m_folder.toLocalFile();
-    m_worker->nameFilters = m_nameFilters;
-    m_worker->showDirs = m_showDirs;
-    m_worker->recursive = m_recursive;
-    m_worker->sortField = m_sortField;
-    m_worker->sortReversed = m_sortReversed;
-    // 与库里其它封面同目录（DbService 回退时也一致）
-    m_worker->cacheDir = CoverHelper::cacheDir();
+    const LocalScanWorker::ScanRequest request{m_folder.toLocalFile(), m_nameFilters, m_showDirs,
+                                                m_recursive, m_sortField, m_sortReversed,
+                                                CoverHelper::cacheDir(), gen};
 
     if (!m_scanning) {
         m_scanning = true;
         emit scanningChanged();
     }
-    QMetaObject::invokeMethod(m_worker, "run", Qt::QueuedConnection);
+    LocalScanWorker *worker = m_worker;
+    QMetaObject::invokeMethod(worker, [worker, request] { worker->run(request); }, Qt::QueuedConnection);
 }
 
 void LocalMusicScanner::rescan()
@@ -569,6 +571,10 @@ void LocalMusicScanner::onWorkerDeleteFinished(quint64 gen, const QStringList &r
         emit deletingChanged();
     }
     removeEntriesByPath(removed);
+    if (!removed.isEmpty() && m_searchActive) {
+        const QString text = m_searchText;
+        startSearch(text);
+    }
     emit deleteFinished(removed.size(), failed.size());
 }
 

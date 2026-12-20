@@ -13,6 +13,7 @@
 #include "PlaybackCoordinator.h"
 #include "PlaybackCursor.h"
 #include "QualityHashCache.h"
+#include "SearchRequests.h"
 #include "audio/AudioDsp.h"
 #include "audio/FfmpegDecoder.h"
 #include "module/StreamCacheManager.h"
@@ -421,6 +422,32 @@ void checkStreamCache(Report &report)
                  && QFile::exists(other), "stream cache clears only owned files");
 }
 
+void checkSearchRequests(Report &report)
+{
+    SearchRequests requests;
+    const auto args = [](const QString &keyword, int page = 1) {
+        return QVariantMap{{ApiArg::Keyword, keyword}, {ApiArg::Page, page}};
+    };
+    report.check(requests.submit(ApiAction::SearchSongs, args("old"), 0).has_value(),
+                 "dispatch initial search");
+    report.check(!requests.submit(ApiAction::SearchSongs, args("latest"), 0),
+                 "serialize searches for the same provider and action");
+    const auto old = requests.complete(ApiAction::SearchSongs, 0);
+    report.check(old && !old->current && old->followUp
+                 && old->followUp->args.value(ApiArg::Keyword).toString() == QLatin1String("latest"),
+                 "discard old results and dispatch latest search");
+
+    report.check(requests.submit(ApiAction::SearchMvs, args("latest"), 0).has_value(),
+                 "new search tab can dispatch while old tab is pending");
+    const auto mv = requests.complete(ApiAction::SearchMvs, 0);
+    const auto song = requests.complete(ApiAction::SearchSongs, 0);
+    report.check(mv && mv->current && song && !song->current,
+                 "song results cannot arrive in an active MV search");
+    report.check(!requests.submit(ApiAction::SearchMvs, args("old", 2), 0)
+                 && requests.submit(ApiAction::SearchMvs, args("latest", 2), 0),
+                 "pagination belongs to the active query");
+}
+
 void checkFavoritesSchema(Report &report)
 {
     const QString connection = QStringLiteral("selfcheck_favorites_schema");
@@ -697,6 +724,7 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkLyrics(report);
     checkFfmpegDecoder(report);
     checkStreamCache(report);
+    checkSearchRequests(report);
     checkFavoritesSchema(report);
     checkHistorySource(report);
     checkAudioDspLimiter(report);

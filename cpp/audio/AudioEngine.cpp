@@ -723,6 +723,7 @@ void AudioEngine::setSource(const QUrl &url)
         return;
     }
     clearNextSource();
+    m_local->advanceToNextRequest.store(false, std::memory_order_release);
     m_local->autoSwitchPending.store(false, std::memory_order_release);
     m_local->wantPlay.store(false, std::memory_order_release);
     // 打断上一源的阻塞读：除了打开中的源，边下边播的源还可能卡在前沿等数据（供数探针为 true
@@ -956,6 +957,7 @@ void AudioEngine::stop()
         return;
     m_local->wantPlay.store(false, std::memory_order_release);
     clearNextSource();
+    m_local->advanceToNextRequest.store(false, std::memory_order_release);
     m_local->autoSwitchPending.store(false, std::memory_order_release);
     stopSink();
     m_local->drained.store(false, std::memory_order_relaxed);
@@ -985,9 +987,9 @@ void AudioEngine::clearNextSource()
 {
     if (!m_local)
         return;
-    m_local->nextReady.store(false, std::memory_order_relaxed);
-    m_local->advanceToNextRequest.store(false, std::memory_order_release);
+    // 已到 EOF 时让解码线程消费切歌请求。空的下一源会让它发出 EndOfMedia。
     QMutexLocker lock(&m_local->pendingUrlMutex);
+    m_local->nextReady.store(false, std::memory_order_release);
     m_local->nextUrl.clear();
     m_local->nextHeaders.clear();
 }

@@ -653,11 +653,11 @@ QScrollView {
                     FolderDialog {
                         id: downloadFolderDialog
                         title: "选择默认下载目录"
-                        currentFolder: Config.downloadFolder || StandardPaths.writableLocation(StandardPaths.MusicLocation)
+                        currentFolder: Config.downloadFolder ? MusicApi.localFileUrl(Config.downloadFolder)
+                                                             : StandardPaths.writableLocation(StandardPaths.MusicLocation)
                         onAccepted: {
-                            let p = downloadFolderDialog.selectedFolder.toString();
-                            if (p.indexOf("file:///") === 0)
-                                p = p.substring(8);
+                            const p = MusicApi.localFilePath(downloadFolderDialog.selectedFolder);
+                            if (!p) return;
                             Config.downloadFolder = p;
                             Options.warned("已设置默认下载目录", 1);
                         }

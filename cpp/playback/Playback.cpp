@@ -664,7 +664,7 @@ void Playback::prepareNext()
         m_engine.clearNextSource();
         releaseWarmStreamSession();
     };
-    if (!m_inplay) {
+    if (!m_inplay || m_sleepMode == 2) {
         noNext();
         return;
     }
@@ -717,6 +717,10 @@ void Playback::prepareNext()
 
 void Playback::onTrackAdvanced()
 {
+    if (m_sleepMode == 2) {
+        sleepEnd();
+        return;
+    }
     const int index = m_cursor.takeAuto();
     if (index < 0)
         return;
@@ -743,6 +747,10 @@ void Playback::adoptAuto(int index, const TrackKey &key)
 {
     if (m_audioIndex.load(std::memory_order_acquire) != index)
         return;
+    if (m_sleepMode == 2) {
+        sleepEnd();
+        return;
+    }
     const int row = rowFor(index, key);
     if (row < 0)
         return;
@@ -1060,8 +1068,11 @@ void Playback::armSleep(int mode, int minutes)
         m_remote->armSleep(mode, minutes);
         return;
     }
+    const bool wasAtEnd = m_sleepMode == 2;
     m_sleepMode = qBound(0, mode, 2);
     m_sleepRemain = mode == 1 ? qMax(1, minutes) * 60 : 0;
+    if (wasAtEnd || m_sleepMode == 2)
+        prepareNext();
     if (m_sleepMode == 1 && m_sleepRemain > 0)
         m_sleepTimer.start();
     else
@@ -1075,9 +1086,12 @@ void Playback::stopSleep()
         m_remote->stopSleep();
         return;
     }
+    const bool wasAtEnd = m_sleepMode == 2;
     m_sleepMode = 0;
     m_sleepRemain = 0;
     m_sleepTimer.stop();
+    if (wasAtEnd)
+        prepareNext();
     emit sleepChanged();
 }
 
@@ -1094,8 +1108,8 @@ QString Playback::sleepLabel() const
 
 void Playback::sleepEnd()
 {
-    stopSleep();
     setInplay(false);
+    stopSleep();
     m_engine.clearNextSource();
     m_next = {};
     if (m_fadeEnabled && m_fadeMs > 0) {

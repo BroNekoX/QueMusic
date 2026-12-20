@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
 #include "CoverHelper.h"
+#include "MediaSidecar.h"
 #include "DbService.h"
 #include "Config.h"
 
@@ -368,9 +369,8 @@ CoverHelper::Metadata CoverHelper::readMetadata(const QFileInfo &fileInfo, TagLi
     Metadata meta;
 
     // 同名.json:人工补全=>TAG
-    QFile json(fileInfo.absolutePath() + QLatin1Char('/') + fileInfo.completeBaseName()
-               + QStringLiteral(".json"));
-    if (json.open(QIODevice::ReadOnly)) {
+    QFile json(MediaSidecar::existingPath(fileInfo, QStringLiteral(".json")));
+    if (!json.fileName().isEmpty() && json.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(json.readAll());
         if (doc.isObject()) {
             const QJsonObject object = doc.object();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
 #include "LocalLyricsReader.h"
+#include "MediaSidecar.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -466,12 +467,10 @@ QVariantMap LocalLyricsReader::read(const QString &filePath)
         return result(QStringLiteral("none"), {});
 
     const QFileInfo audioInfo(localPath);
-    const QString base = audioInfo.absolutePath() + QLatin1Char('/')
-                         + audioInfo.completeBaseName();
     // 同名 .lrc 优先，其次同名 .txt（内容不是 LRC 时自动跳过）
     for (const QString &ext : QStringList{QStringLiteral(".lrc"), QStringLiteral(".txt")}) {
-        QFile sidecar(base + ext);
-        if (!sidecar.open(QIODevice::ReadOnly))
+        QFile sidecar(MediaSidecar::existingPath(audioInfo, ext));
+        if (sidecar.fileName().isEmpty() || !sidecar.open(QIODevice::ReadOnly))
             continue;
         const Parsed parsed = parseLrcWithTranslation(QString::fromUtf8(sidecar.readAll()));
         if (parsed.lyrics.isEmpty())

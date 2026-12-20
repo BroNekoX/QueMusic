@@ -8,6 +8,8 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QUrl>
 #include <QDebug>
 #include <QJsonObject>
@@ -299,7 +301,8 @@ void DownloadManager::startNextTask()
     const QString baseName = baseInfo.completeBaseName();
     const QString suffix = baseInfo.suffix();
     QString savePath = basePath;
-    for (int counter = 1; QFile::exists(savePath); ++counter) {
+    for (int counter = 1; QFile::exists(savePath) || QFile::exists(savePath + QStringLiteral(".json"));
+         ++counter) {
         savePath = rootDir + QLatin1Char('/') + baseName
                    + QStringLiteral("(%1)").arg(counter);
         if (!suffix.isEmpty())
@@ -333,8 +336,8 @@ void DownloadManager::startNextTask()
     emit hasActiveTasksChanged();
     emitRemoteTaskChange(QStringLiteral("updated"), task);
 
-    m_file = new QFile(savePath, this);
-    if (!m_file->open(QIODevice::WriteOnly)) {
+    m_file = new QTemporaryFile(QDir(rootDir).filePath(QStringLiteral(".quemusic-download-XXXXXX.part")), this);
+    if (!m_file->open()) {
         failTask(tr("Cannot open file: %1").arg(m_file->errorString()));
         return;
     }
@@ -366,7 +369,7 @@ void DownloadManager::abortCurrentDownload()
     // abort() 会同步触发 finished：先断开回调并清空成员，
     // 否则 onFinished() 会顺手启动下一个任务，回来后这里又把新任务的 reply/file 删一遍
     QNetworkReply *reply = m_reply;
-    QFile *file = m_file;
+    QTemporaryFile *file = m_file;
     m_reply = nullptr;
     m_file = nullptr;
 
@@ -376,7 +379,7 @@ void DownloadManager::abortCurrentDownload()
         reply->deleteLater();
     }
     if (file) {
-        file->close(); // 不删除文件 — 保留已下载的部分
+        file->close(); // 临时文件由 QTemporaryFile 回收。
         file->deleteLater();
     }
 }
@@ -404,15 +407,13 @@ int DownloadManager::completedCount() const
     return count;
 }
 
-// 下载完成后，在与音频同名（同 basename）的 .json 中保存元数据与歌词
+// 元数据使用完整音频文件名，例如 Song.flac.json。
 void DownloadManager::writeMetadata(const DownloadTask &task)
 {
     if (task.filePath.isEmpty())
         return;
 
-    const QFileInfo fi(task.filePath);
-    const QString jsonPath = fi.absolutePath() + QLatin1Char('/')
-                             + fi.completeBaseName() + QStringLiteral(".json");
+    const QString jsonPath = task.filePath + QStringLiteral(".json");
 
     QJsonObject root;
     root.insert(QStringLiteral("title"), task.title);
@@ -436,13 +437,13 @@ void DownloadManager::writeMetadata(const DownloadTask &task)
         transArr.append(QJsonValue::fromVariant(v));
     root.insert(QStringLiteral("translate"), transArr);
 
-    QFile f(jsonPath);
+    QSaveFile f(jsonPath);
     if (!f.open(QIODevice::WriteOnly)) {
         qWarning() << "[download] 无法写入元数据文件:" << jsonPath;
         return;
     }
     const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    if (f.write(payload) != payload.size())
+    if (f.write(payload) != payload.size() || !f.commit())
         qWarning() << "[download] 元数据写入不完整:" << jsonPath;
 }
 
@@ -483,7 +484,8 @@ void DownloadManager::onReadyRead()
     // 短写（磁盘满 / 权限 / 设备被拔出）必须让任务失败，否则会留下截断文件还标记完成
     if (m_file->write(chunk) != chunk.size()) {
         failCurrentTask(tr("写入失败：%1").arg(m_file->errorString()));
-        reply->abort();
+        if (!reply->isFinished())
+            reply->abort();
     }
 }
 
@@ -496,27 +498,32 @@ void DownloadManager::onFinished()
     int taskId = m_currentTaskId;
     int idx = findTaskById(taskId);
 
-    if (m_file) {
-        m_file->flush();
-        m_file->close();
-        m_file->deleteLater();
-        m_file = nullptr;
-    }
-
     if (idx >= 0) {
         DownloadTask &task = m_tasks[idx];
-        if (reply->error() == QNetworkReply::NoError) {
-            task.status = DownloadTask::Completed;
-            task.progress = 1.0;
-            writeMetadata(task);
+        if (reply->error() == QNetworkReply::NoError && task.status == DownloadTask::Downloading) {
+            // finished 时仍可能有最后一段未被 readyRead 处理。
+            onReadyRead();
+            if (m_file && (!m_file->flush() || m_file->size() == 0)) {
+                failCurrentTask(tr("下载文件为空或无法写入磁盘"));
+            } else if (m_file && !m_file->rename(task.filePath)) {
+                failCurrentTask(tr("无法保存下载文件：%1").arg(m_file->errorString()));
+            } else if (m_file) {
+                m_file->setAutoRemove(false);
+                task.status = DownloadTask::Completed;
+                task.progress = 1.0;
+                writeMetadata(task);
+            }
         }
-        // 错误已在 onErrorOccurred 里处理
 
         QModelIndex mi = index(idx);
         emit dataChanged(mi, mi, { StatusRole, ProgressRole });
         emit completedCountChanged();
     }
 
+    if (m_file) {
+        m_file->deleteLater();
+        m_file = nullptr;
+    }
     m_reply = nullptr;
     reply->deleteLater();
 

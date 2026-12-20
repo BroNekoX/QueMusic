@@ -208,6 +208,7 @@ void MediaSession::bindPlayback()
     connect(playback, &Playback::musicTitleChanged, this, mark(Info));
     connect(playback, &Playback::musicArtistChanged, this, mark(Info));
     connect(playback, &Playback::musicHashChanged, this, mark(Info));
+    connect(playback, &Playback::cycleIndexChanged, this, mark(Info));
     connect(playback, &Playback::volumeChanged, this, mark(Levels));
     connect(queue, &QueueModel::countChanged, this, mark(Info));
     connect(queue, &QueueModel::playListIndexChanged, this, mark(Info));
