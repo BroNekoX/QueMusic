@@ -17,8 +17,6 @@ struct DownloadedItem {
     QString hash;
     QString fileName;
     QString fileUrl;
-    QVariantList lyrics;
-    QVariantList translate;
 };
 
 class DownloadedMusicModel : public QAbstractListModel
@@ -37,9 +35,7 @@ public:
         HashRole,
         FileNameRole,
         FileUrlRole,
-        LyricsRole,
-        TranslateRole,
-        PaytypeRole        // 本地文件恒免费：只给角色名，data() 返回空 → QML 取 0
+        PaytypeRole
     };
 
     explicit DownloadedMusicModel(QObject *parent = nullptr);

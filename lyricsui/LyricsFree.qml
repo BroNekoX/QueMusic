@@ -318,8 +318,8 @@ Item {
         property real fixedH: 0
         property real finalH: 0
 
-        property list<int> heights: [] //高度缓存
         property list<int> prefixSum: [] //y缓存
+        property bool alignOnRebuild: true
 
         // 固定融合动画：画面外行直接绑到 fixedH / finalH。
         SpringAnimator {
@@ -340,22 +340,10 @@ Item {
             autoStart: false
         }
 
-        // 换源/换歌：重排歌词（放在子项内，避免创建期属性初始化提前触发）
-        Connections {
-            target: mainLyrics
-            function onLyricsModelChanged(): void {
-                lyricContent.heights = [];
-                lyricContent.prefixSum = [];
-                lyricContent.currentLine = 0;
-                lyricContent.scrollOffset = 0;
-                Qt.callLater(lyricContent.rebuild);
-            }
-        }
-
         // 宿主每 320ms 调用，idx 由宿主计算
         function tick(idx: int): void {
             const data = mainLyrics.lyricsModel;
-            if (!data || data.length === 0 || idx < 0 || idx >= lyricRep.count) return;
+            if (alignOnRebuild || !data || data.length === 0 || idx < 0 || idx >= lyricRep.count) return;
             // 用户手动滚动期间只同步索引，不打断浏览
             if (lyricContent.isUserScrolling) {
                 lyricContent.currentLine = idx;
@@ -422,15 +410,26 @@ Item {
         function rebuild(): void {
             fixedHAnime.running = false;
             finalHAnime.running = false;
+            if (alignOnRebuild) {
+                // 换歌或离开封面模式后，直接定位到宿主的当前行。
+                scrollAnime.running = false;
+                isUserScrolling = false;
+                scrollOffset = 0;
+                waitOpenAnime.running = false;
+                waitOutAnime.running = false;
+                waitAnimeSection.visible = false;
+                currentLine = Math.max(0, Math.min(mainLyrics.currentIndex, lyricRep.count - 1));
+                alignOnRebuild = false;
+            }
             let sum = 0
             const arr = [];
             for (let i = 0; i < lyricRep.count; i++) {
                 arr.push(sum);
                 const it = lyricRep.itemAt(i);
-                if (it) it.stopAnime();
-                const h = it ? it.height : 0;
-                heights[i] = h;
-                sum += h; // 累加下一行起点
+                if (it) {
+                    it.stopAnime();
+                    sum += it.height;
+                }
             }
             prefixSum = arr;
             const basicIndexY = prefixSum[currentLine];
@@ -444,7 +443,12 @@ Item {
 
         Repeater {
             id: lyricRep
-            model: mainLyrics.lyricsModel ? mainLyrics.lyricsModel : [{time: 0, text: "纯音乐，请欣赏"}]
+            model: mainLyrics.lyricType === 1 ? 0
+                : (mainLyrics.lyricsModel || [{time: 0, text: "纯音乐，请欣赏"}])
+            onModelChanged: {
+                lyricContent.alignOnRebuild = true;
+                Qt.callLater(lyricContent.rebuild);
+            }
 
             delegate: Item {
                 id: lyricItem
@@ -514,12 +518,8 @@ Item {
                     lyricAnime.running = true;
                 }
 
-                onHeightChanged: {
-                    lyricContent.heights[lyricItem.index] = height;
-                    Qt.callLater(lyricContent.rebuild);
-                }
+                onHeightChanged: Qt.callLater(lyricContent.rebuild)
                 Component.onCompleted: {
-                    lyricContent.heights[lyricItem.index] = height;
                     Qt.callLater(lyricContent.rebuild);
                     if(Style.fontFamily) {
                         lyricsText.font.family = Style.fontFamily;
@@ -716,6 +716,7 @@ Item {
         }
 
         WheelHandler {
+            enabled: lyricRep.count > 0 && !lyricContent.alignOnRebuild
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: (event) => {
                 lyricContent.isUserScrolling = true;

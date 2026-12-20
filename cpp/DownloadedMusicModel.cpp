@@ -18,16 +18,14 @@
 
 namespace {
 
-QVariantMap readMetadataFile(const QString &jsonPath)
+QJsonDocument readMetadataFile(const QString &jsonPath)
 {
     QFile file(jsonPath);
     if (jsonPath.isEmpty() || !file.open(QIODevice::ReadOnly))
         return {};
 
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    if (!doc.isObject())
-        return {};
-    return doc.object().toVariantMap();
+    const QByteArray contents = file.readAll();
+    return file.error() == QFile::NoError ? QJsonDocument::fromJson(contents) : QJsonDocument();
 }
 
 // 目录枚举 + 逐文件读同名 .json：全部在工作线程执行
@@ -60,14 +58,13 @@ QVector<DownloadedItem> scanDownloads(const QString &downloadDir)
         const QString base = fi.completeBaseName().toCaseFolded();
         if (!QFileInfo::exists(jsonPath) && baseCounts.value(base) == 1 && !audioNames.contains(base))
             jsonPath = MediaSidecar::legacyPath(fi, QStringLiteral(".json"));
-        const QVariantMap meta = readMetadataFile(jsonPath);
-        item.title = meta.value(QStringLiteral("title")).toString();
-        item.artist = meta.value(QStringLiteral("artist")).toString();
-        item.cover = meta.value(QStringLiteral("cover")).toString();
-        item.duration = meta.value(QStringLiteral("duration")).toInt();
-        item.hash = meta.value(QStringLiteral("hash")).toString();
-        item.lyrics = meta.value(QStringLiteral("lyrics")).toList();
-        item.translate = meta.value(QStringLiteral("translate")).toList();
+        // 列表只读取摘要；播放和编辑时按文件路径读取完整的配套数据。
+        const QJsonObject meta = readMetadataFile(jsonPath).object();
+        item.title = meta.value(QStringLiteral("title")).toVariant().toString();
+        item.artist = meta.value(QStringLiteral("artist")).toVariant().toString();
+        item.cover = meta.value(QStringLiteral("cover")).toVariant().toString();
+        item.duration = meta.value(QStringLiteral("duration")).toVariant().toInt();
+        item.hash = meta.value(QStringLiteral("hash")).toVariant().toString();
         if (item.title.isEmpty())
             item.title = fi.completeBaseName();
 
@@ -110,8 +107,6 @@ QVariant DownloadedMusicModel::data(const QModelIndex &index, int role) const
     case HashRole:      return item.hash;
     case FileNameRole:  return item.fileName;
     case FileUrlRole:   return item.fileUrl;
-    case LyricsRole:    return item.lyrics;
-    case TranslateRole: return item.translate;
     case PaytypeRole:   return 0;   // 线上付费类型：下载页无此信息，恒免费
     default:            return {};
     }
@@ -127,8 +122,6 @@ QHash<int, QByteArray> DownloadedMusicModel::roleNames() const
         { HashRole,       "hash" },
         { FileNameRole,   "fileName" },
         { FileUrlRole,    "fileUrl" },
-        { LyricsRole,     "lyrics" },
-        { TranslateRole,  "translate" },
         { PaytypeRole,    "paytype" }
     };
 }
@@ -147,8 +140,6 @@ QVariantMap DownloadedMusicModel::get(int row) const
     m.insert(QStringLiteral("hash"), item.hash);
     m.insert(QStringLiteral("fileName"), item.fileName);
     m.insert(QStringLiteral("fileUrl"), item.fileUrl);
-    m.insert(QStringLiteral("lyrics"), item.lyrics);
-    m.insert(QStringLiteral("translate"), item.translate);
     m.insert(QStringLiteral("paytype"), 0);
     return m;
 }
@@ -244,20 +235,24 @@ void DownloadedMusicModel::syncSidecar(const QString &fileUrl)
         if (jsonPath.isEmpty())
             return;
 
+        const QJsonDocument document = readMetadataFile(jsonPath);
+        if (!document.isObject())
+            return; // 保留未能读取的配套文件，避免覆盖歌词和其他原始数据。
+
         const CoverHelper::Metadata meta = CoverHelper::readMetadata(fi);
-        QVariantMap map = readMetadataFile(jsonPath);
+        QJsonObject data = document.object();
         if (!meta.title.isEmpty())
-            map.insert(QStringLiteral("title"), meta.title);
+            data.insert(QStringLiteral("title"), meta.title);
         if (!meta.artist.isEmpty())
-            map.insert(QStringLiteral("artist"), meta.artist);
+            data.insert(QStringLiteral("artist"), meta.artist);
         if (meta.duration > 0)
-            map.insert(QStringLiteral("duration"), meta.duration);
+            data.insert(QStringLiteral("duration"), meta.duration);
 
         QSaveFile out(jsonPath);
         if (!out.open(QIODevice::WriteOnly))
             return;
-        const QByteArray data = QJsonDocument(QJsonObject::fromVariantMap(map)).toJson();
-        if (out.write(data) == data.size())
+        const QByteArray encoded = QJsonDocument(data).toJson();
+        if (out.write(encoded) == encoded.size())
             out.commit();
     }));
 }
