@@ -210,6 +210,19 @@ struct AudioEngine::LocalCore
     std::thread thread;
     std::atomic<bool> quit{false};
     std::atomic<bool> openRequest{false};
+    std::atomic<unsigned> decodeWakeRevision{0};
+    void wakeDecoder()
+    {
+        decodeWakeRevision.fetch_add(1, std::memory_order_release);
+        decodeWakeRevision.notify_one();
+    }
+
+    void requestOpen()
+    {
+        openRequest.store(true, std::memory_order_release);
+        wakeDecoder();
+    }
+
     std::atomic<bool> opening{false};
     QUrl pendingUrl;
     int pendingEpoch = 0;
@@ -315,7 +328,6 @@ AudioEngine::AudioEngine(QObject *parent)
     m_local->pollTimer = new QTimer(this);
     m_local->pollTimer->setInterval(kPollIntervalMs);
     connect(m_local->pollTimer, &QTimer::timeout, this, &AudioEngine::pollState);
-    m_local->pollTimer->start();
 
     m_local->deviceTimer = new QTimer(this);
     m_local->deviceTimer->setSingleShot(true);
@@ -513,6 +525,7 @@ bool AudioEngine::setupSink()
     // 先在 GUI 线程置冻结标志，确保随后 reconfigureOutput() 写入的 openRequest
     // 不会在输出线程重建环形缓冲前被解码线程抢先消费；等待停靠与重建全在输出线程异步完成。
     m_local->audioFrozen.store(true, std::memory_order_release);
+    m_local->wakeDecoder();
     markParamsPending();
 
     const int bufferMs = qBound(kBufferMsMin, m_bufferMs, kBufferMsMax);
@@ -577,6 +590,7 @@ bool AudioEngine::setupSink()
         m_local->ringBaseMs.store(0.0, std::memory_order_relaxed);
         m_local->decodeParked.store(false, std::memory_order_release);
         m_local->audioFrozen.store(false, std::memory_order_release);
+        m_local->wakeDecoder();
 
         m_local->sink = new QAudioSink(device, m_local->format);
         // 应用侧输出缓冲（10~100ms）；过大会让位置/尾部提前，与真正出声错位。
@@ -777,7 +791,9 @@ void AudioEngine::setSource(const QUrl &url)
     setMediaStatus(LoadingMedia);
     emit durationChanged();
     emit metaDataChanged();
-    m_local->openRequest.store(true);
+    if (!m_local->pollTimer->isActive())
+        m_local->pollTimer->start();
+    m_local->requestOpen();
 }
 
 // 渐进式下载提示：存入 pendingHint*（pendingUrlMutex 保护），由下次 setSource 消费。
@@ -886,7 +902,7 @@ void AudioEngine::ensureOpen()
         m_local->pendingHeaders = m_sourceHeaders;
         m_local->pendingEpoch = m_local->sourceEpoch.load(std::memory_order_acquire);
     }
-    m_local->openRequest.store(true, std::memory_order_relaxed);
+    m_local->requestOpen();
 }
 
 void AudioEngine::armReconcile()
@@ -1234,7 +1250,7 @@ void AudioEngine::reconfigureOutput()
     m_local->decodeEof.store(false, std::memory_order_relaxed);
     m_local->drained.store(false, std::memory_order_relaxed);
     setLoaded(false);
-    m_local->openRequest.store(true);
+    m_local->requestOpen();
     // 是否恢复播放以 wantPlay 为准，而不是播放态标志：切歌占位（beginLoading）期间状态标志仍是
     // 播放态，但此时重开的是"上一首"，按标志恢复会把已经切走的旧歌重新放出来
     const bool resume = prev == PlayingState && m_local->wantPlay.load(std::memory_order_acquire);
@@ -1700,6 +1716,7 @@ void AudioEngine::stopThread()
         return;
     m_local->quit.store(true);
     m_local->decoder.abort();
+    m_local->wakeDecoder();
     m_local->thread.join();
 }
 
@@ -1708,19 +1725,25 @@ void AudioEngine::decodeLoop()
     m_local->decodeThreadRunning.store(true, std::memory_order_release);
     markDecodeThread();
     std::vector<float> buffer(size_t(kMaxChunkFrames) * 2);
+    bool hasHandledSource = false;
 
-    while (!m_local->quit.load(std::memory_order_relaxed)) {
+    for (;;) {
+        // 先读版本，再检查状态，避免收到请求后仍睡在旧状态上。
+        const unsigned wakeRevision = m_local->decodeWakeRevision.load(std::memory_order_acquire);
+        if (m_local->quit.load(std::memory_order_acquire))
+            break;
 
         if (m_local->audioFrozen.load(std::memory_order_acquire)) {
             m_local->decodeParked.store(true, std::memory_order_release);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            m_local->decodeWakeRevision.wait(wakeRevision, std::memory_order_acquire);
             continue;
         }
         m_local->decodeParked.store(false, std::memory_order_release);
 
-        const bool openManual = m_local->openRequest.exchange(false, std::memory_order_relaxed);
+        const bool openManual = m_local->openRequest.exchange(false, std::memory_order_acquire);
         const bool openNext = m_local->advanceToNextRequest.exchange(false, std::memory_order_acq_rel);
         if (openManual || openNext) {
+            hasHandledSource = true;
             m_local->opening.store(true, std::memory_order_release);
             QUrl url;
             QVariantMap headers;
@@ -1844,7 +1867,12 @@ void AudioEngine::decodeLoop()
         }
 
         if (!m_local->decodeActive.load(std::memory_order_relaxed)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (!hasHandledSource) {
+                m_local->decodeWakeRevision.wait(wakeRevision, std::memory_order_acquire);
+            } else {
+                // 已经打开过媒体时，音频回调可以只置原子切歌标志，无需参与唤醒。
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
             continue;
         }
 
