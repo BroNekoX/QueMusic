@@ -391,8 +391,7 @@ Item {
                         MusicApi.playlistSong.clear();
                         MusicApi.globalid = r.id;
                         MusicApi.getPlaylistSongs(r.id,1,20,r.source);
-                        playListSongsWindow.songSource = r.source;
-                        playListSongsWindow.opened({ id: r.id, title: r.title, artist: r.artist, cover: r.cover, duration: r.duration });
+                        playListSongsWindow.opened(r, r.source);
                         Options.exitIndex = 1;
                     }
                 }
@@ -441,7 +440,7 @@ Item {
                 toolText1: "\uf0c8"
 
                 function addToQueue(e: var): void {
-                    if (Options.queue.indexOfPath(e.path) !== -1) return
+                    if (Options.queue.indexOfTrack(e.path, e.source) !== -1) return
                     Options.queue.append({ name: e.title, path: e.path, artist: e.artist, source: e.source })
                     Options.warned("已加入播放列表", 1)
                 }
@@ -509,7 +508,7 @@ Item {
                             const total = favouritePage.chooseIndex.length;
                             for(let i = 0; i < total; i++) {
                                 const r = listSort.at(favouritePage.chooseIndex[i]);
-                                if (r) FavoritePlaylists.removeFavorite(r.id, "playlist");
+                                if (r) FavoritePlaylists.removeFavorite(r.id, "playlist", r.source);
                             }
                             favouritePage.chooseIndex = [];
                             Options.warned("已取消收藏 " + total + " 个歌单", 1);
@@ -611,7 +610,7 @@ Item {
                 if (total === 0) return
                 for (let i = 0; i < total; i++) {
                     const item = favSongSort.at(songFavListMusic.chooseIndex[i])
-                    if (item) FavoriteSongs.removeFavorite(item.id, "song")
+                    if (item) FavoriteSongs.removeFavorite(item.id, "song", item.source)
                 }
                 songFavListMusic.chooseIndex = []
                 songFavListMusic.setMode = 0
@@ -833,7 +832,7 @@ Item {
                             : songFavListMusic.chooseIndex.filter(v => v !== index)
                     } else {
                         const item = favSongSort.at(index)
-                        if (item) MusicApi.getMusicInfo(item.id, 0, item.source)
+                        if (item) Playback.playItem(item.title, item.songId, item.artist, item.source)
                     }
                 }
                 Text {

@@ -83,7 +83,7 @@ void PlaybackCoordinator::handleMusicInfo(const QVariantMap &data, int source)
     const bool fromPlugin = source >= ApiSource::PluginBase;
 
     if (type == 2) {
-        emit playUrlReady(m_qualityCache->baseOf(playHash), playUrl,
+        emit playUrlReady(m_qualityCache->baseOf(playHash, source), playUrl,
                           data.value("songName").toString(),
                           data.value("author_name").toString(),
                           sizedCover(data, 512), durationMsOf(data), source);
@@ -144,7 +144,7 @@ void PlaybackCoordinator::playResolved(const QVariantMap &payload, int source,
     const QString playUrl = ApiCommon::firstNonEmpty(payload, {"url", "backup_url"});
     const QString outName = payload.value("songName").toString();
     const QString outAuthor = payload.value("author_name").toString();
-    const QString identityHash = m_qualityCache->baseOf(playHash);
+    const QString identityHash = m_qualityCache->baseOf(playHash, source);
     const double timeLength = payload.value("timeLength").toDouble();
     const int durationSeconds = int(timeLength);
     const int timeMs = int(timeLength * (timeLength < 1000 ? 1000 : 1));
@@ -275,7 +275,7 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
                    ? QStringLiteral("暂无可用播放地址，可登录酷狗或启用音源插件")
                    : QStringLiteral("该歌曲受版权限制，可启用音源插件后重试"));
     qDebug() << "[api] 无法播放:" << message << "hash:" << hash.left(8);
-    emit playFailed(m_qualityCache->baseOf(hash), source);
+    emit playFailed(m_qualityCache->baseOf(hash, source), source);
     emit warned(message, 2);
 }
 

@@ -76,7 +76,7 @@ ListView {
     // 收藏状态来自内存 id 集合（FavoritesModel 在 DB 线程预先填好），可放心逐行绑定
     function isFav(i: int): bool {
         const it = itemAt(i)
-        return !!it && favModel.isFavorite(keyOf(it), favType)
+        return !!it && favModel.isFavorite(keyOf(it), favType, sourceOf(it))
     }
 
     function toggleFavorite(i: int): void {
@@ -91,7 +91,7 @@ ListView {
             return
         }
         if (isFav(i))
-            favModel.removeFavorite(key, favType)
+            favModel.removeFavorite(key, favType, sourceOf(it))
         else
             favModel.addFavorite(key, titleOf(it), artistOf(it), coverOf(it), sourceOf(it),
                                  it.duration || 0, favType)
@@ -312,7 +312,8 @@ ListView {
 
         readonly property bool isFav: {
             view.favModel.favoriteRevision
-            return listDel.rowKey !== "" && view.favModel.isFavorite(listDel.rowKey, view.favType)
+            return listDel.rowKey !== "" && view.favModel.isFavorite(listDel.rowKey, view.favType,
+                                                                     view.sourceOf(listDel.model))
         }
 
         readonly property string durationText: view.isList

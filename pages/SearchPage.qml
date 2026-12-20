@@ -166,8 +166,9 @@ Item {
                 } else if (searchPage.searchTab === 1) {
                     MusicApi.playlistSong.clear()
                     MusicApi.globalid = item.hash
-                    MusicApi.getPlaylistSongs(item.hash, 1, 20)
-                    playListSongsWindow.opened(item)
+                    const source = item.source ?? MusicApi.songSource
+                    MusicApi.getPlaylistSongs(item.hash, 1, 20, source)
+                    playListSongsWindow.opened(item, source)
                     Options.exitIndex = 2
                 } else {
                     MusicApi.playSong(item)
@@ -203,7 +204,8 @@ Item {
                 onEnded: {
                     if(MusicApi.playlistSong.count % 20 === 0 && MusicApi.playlistSong.count !== 0) {
                         const tagid = playListSongsWindow.id;
-                        MusicApi.getPlaylistSongs(tagid,MusicApi.playlistSong.count / 20 + 1,20);
+                        MusicApi.getPlaylistSongs(tagid, MusicApi.playlistSong.count / 20 + 1, 20,
+                                                  playListSongsWindow.songSource);
                         isEnd = false;
                     } else {
                         if(MusicApi.playlistSong.count !== 0) {

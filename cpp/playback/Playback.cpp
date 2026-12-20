@@ -738,12 +738,12 @@ void Playback::onTrackAdvanced()
     else
         m_engine.prepareNextSource(nextUrl);
 
-    QMetaObject::invokeMethod(this, [this, index, path = track.path] {
-        adoptAuto(index, path);
+    QMetaObject::invokeMethod(this, [this, index, key = track.key()] {
+        adoptAuto(index, key);
     }, Qt::QueuedConnection);
 }
 
-void Playback::adoptAuto(int index, const QString &path)
+void Playback::adoptAuto(int index, const TrackKey &key)
 {
     if (m_audioIndex.load(std::memory_order_acquire) != index)
         return;
@@ -751,13 +751,13 @@ void Playback::adoptAuto(int index, const QString &path)
         sleepEnd();
         return;
     }
-    const int row = rowFor(index, path);
+    const int row = rowFor(index, key);
     if (row < 0)
         return;
     // 自动切歌：归还上一在线源的缓存会话并清引擎提示（新源已由解码线程直开，无流提示）
     releaseStreamSession();
     const QueueTrack track = m_queue.trackAt(row);
-    const bool ready = m_next.index == index && m_next.track.path == track.path;
+    const bool ready = m_next.index == index && m_next.track.key() == track.key();
     const QString title = ready && !m_next.title.isEmpty() ? m_next.title : track.name;
     const QString artist = ready && !m_next.artist.isEmpty() ? m_next.artist : track.artist;
     const QString cover = ready ? m_next.cover : QString();
@@ -859,7 +859,7 @@ bool Playback::enqueue(const QString &name, const QString &path,
                        const QString &songer, int source)
 {
     const QString itemPath = source < 0 ? localFile(path) : path;
-    if (itemPath.isEmpty() || m_queue.indexOfPath(itemPath) >= 0)
+    if (itemPath.isEmpty() || m_queue.indexOfTrack(itemPath, source) >= 0)
         return false;
     QueueTrack track;
     track.name = name;
@@ -885,7 +885,7 @@ void Playback::playNext(const QString &name, const QString &path,
     const QString itemPath = source < 0 ? localFile(path) : path;
     if (itemPath.isEmpty())
         return;
-    const int existing = m_queue.indexOfPath(itemPath);
+    const int existing = m_queue.indexOfTrack(itemPath, source);
     if (existing >= 0) {
         m_queue.moveTo(existing, m_queue.playListIndex() + 1);
         return;
@@ -909,7 +909,7 @@ void Playback::playItem(const QString &name, const QString &path,
     const QString itemPath = source < 0 ? localFile(path) : path;
     if (itemPath.isEmpty())
         return;
-    int index = m_queue.indexOfPath(itemPath);
+    int index = m_queue.indexOfTrack(itemPath, source);
     if (index < 0) {
         QueueTrack track;
         track.name = name;
@@ -935,7 +935,7 @@ void Playback::playLocalSong(const QString &path, const QString &name)
         return;
     m_pauseTimer.stop();
     setInplay(true);
-    const int index = m_queue.indexOfPath(localPath);
+    const int index = m_queue.indexOfTrack(localPath, -1);
     if (index >= 0) {
         playIndex(index);
         return;
@@ -1126,7 +1126,7 @@ void Playback::onQueueChanged()
     if (m_appending)
         return;
     m_cursor.setTracks(m_queue.tracks());
-    const int row = m_current.path.isEmpty() ? -1 : m_queue.indexOfPath(m_current.path);
+    const int row = m_current.path.isEmpty() ? -1 : rowFor(m_queue.playListIndex(), m_current.key());
     if (row >= 0) {
         m_audioIndex.store(row, std::memory_order_release);
         m_cursor.setIndex(row);
@@ -1315,7 +1315,8 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
     Q_UNUSED(solve);
     if (playurl.isEmpty() || hash.isEmpty())
         return;
-    const bool pending = m_onlinePending && hash == m_current.path;
+    const TrackKey key{hash, source};
+    const bool pending = m_onlinePending && m_current.key() == key;
     if (m_onlinePending && !pending)
         return;
     m_onlinePending = false;
@@ -1330,7 +1331,7 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
             m_engine.beginLoading();
         }
     }
-    int index = m_queue.indexOfPath(hash);
+    int index = rowFor(m_queue.playListIndex(), key);
     if (index < 0) {
         QueueTrack track;
         track.name = title;
@@ -1432,11 +1433,11 @@ void Playback::onPlayFailed(const QString &hash, int source)
         playIndex(index);
 }
 
-int Playback::rowFor(int index, const QString &path) const
+int Playback::rowFor(int index, const TrackKey &key) const
 {
-    if (index >= 0 && index < m_queue.count() && m_queue.trackAt(index).path == path)
+    if (index >= 0 && index < m_queue.count() && m_queue.trackAt(index).key() == key)
         return index;
-    return m_queue.indexOfPath(path);
+    return m_queue.indexOfTrack(key.first, key.second);
 }
 
 void Playback::setInplay(bool inplay)
@@ -1611,7 +1612,7 @@ void Playback::restoreLastSong()
     if (path.isEmpty())
         return;
 
-    int index = m_queue.indexOfPath(path);
+    int index = m_queue.indexOfTrack(path, source);
     if (index < 0) {
         QueueTrack track;
         track.name = config->lastSongName();

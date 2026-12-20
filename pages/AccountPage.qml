@@ -78,7 +78,7 @@ Item {
         MusicApi.globalid = item.hash;
         if (kind === 1) {
             MusicApi.getPlaylistSongs(item.hash, 1, 20, platformSource);
-            playlistWindow.opened(item);
+            playlistWindow.opened(item, platformSource);
         } else {
             MusicApi.getSingerSongs(item.hash, 1, 20, platformSource);
             singerWindow.opened(item.title, (item.cover || "").replace("{size}", "256"));
@@ -92,8 +92,8 @@ Item {
     function toggleSongFavorite(item: var): void {
         if (!item || !item.hash) return;
         const id = item.hash;
-        if (FavoriteSongs.isFavorite(id, "song")) {
-            FavoriteSongs.removeFavorite(id, "song");
+        if (FavoriteSongs.isFavorite(id, "song", platformSource)) {
+            FavoriteSongs.removeFavorite(id, "song", platformSource);
             Options.warned("已取消收藏", 1);
         } else {
             FavoriteSongs.addFavorite(id, item.title, item.artist, item.cover,
@@ -105,8 +105,8 @@ Item {
     function togglePlaylistFavorite(item: var): void {
         if (!item || !item.hash) return;
         const id = item.hash;
-        if (FavoritePlaylists.isFavorite(id, "playlist")) {
-            FavoritePlaylists.removeFavorite(id, "playlist");
+        if (FavoritePlaylists.isFavorite(id, "playlist", platformSource)) {
+            FavoritePlaylists.removeFavorite(id, "playlist", platformSource);
             Options.warned("已取消收藏", 1);
         } else {
             FavoritePlaylists.addFavorite(id, item.title, item.artist, item.cover,

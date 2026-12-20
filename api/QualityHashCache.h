@@ -26,7 +26,7 @@ public:
     QString resolve(const QString &hash, int quality) const;
 
     // 播放响应里的 hash -> 列表里展示用的 base hash。
-    QString baseOf(const QString &hash) const;
+    QString baseOf(const QString &hash, int source) const;
 
 private:
     struct Alternates

@@ -354,7 +354,7 @@ Rectangle {
                 const i = q.playListIndex
                 if (i < 0 || i >= q.count) return Theme.textColor
                 const e = q.get(i)
-                return e && FavoriteSongs.isFavorite(e.path, "song") ? Theme.themeColor : musicControlMin.iconColor
+                return e && FavoriteSongs.isFavorite(e.path, "song", e.source) ? Theme.themeColor : musicControlMin.iconColor
             }
             onClicked: {
                 const i = Options.queue.playListIndex
@@ -378,14 +378,11 @@ Rectangle {
             buttonColor: "transparent"
             hoverColor: Theme.hoverColor
             iconColor: musicControlMin.iconColor
-            visible: Options.queue.count > 0 && Options.queue.playListIndex >= 0
-                     && Options.queue.playListIndex < Options.queue.count
-                     && Options.queue.get(Options.queue.playListIndex).source !== -1
+            readonly property var track: Options.queue.get(Options.queue.playListIndex)
+            visible: !!track && track.source >= 0 && track.source !== Playback.kSourceWebDav
             onClicked: {
-                if(Options.queue.get(Options.queue.playListIndex).path) {
-                    // 音质交给 MusicApi 按设置选 hash，这里无需再分支
-                    MusicApi.getMusicInfo(Options.queue.get(Options.queue.playListIndex).path,1);
-                }
+                if (track && track.path)
+                    MusicApi.getMusicInfo(track.path, 1, track.source);
             }
             tipText: "下载"
         }

@@ -194,12 +194,12 @@ private:
     static QString streamCacheKeyFor(const QString &hash, int source);
     void prepareNext();
     void onTrackAdvanced();
-    void adoptAuto(int index, const QString &path);
+    void adoptAuto(int index, const TrackKey &key);
     void recordHistory();
     void loadQueue();
     void restoreLastSong();
     void sleepEnd();
-    int rowFor(int index, const QString &path) const;
+    int rowFor(int index, const TrackKey &key) const;
     void setMusicHash(const QString &hash);
     void setMusicSource(int source);
     void setLocalLyricsRequestPath(const QString &path);

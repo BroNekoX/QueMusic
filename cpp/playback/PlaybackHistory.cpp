@@ -240,7 +240,7 @@ void PlaybackHistory::applyRemoteAdd(const HistoryEntry &entry)
     if (entry.path.isEmpty())
         return;
     for (int i = 0; i < m_entries.size(); ++i) {
-        if (m_entries.at(i).path != entry.path)
+        if (m_entries.at(i).path != entry.path || m_entries.at(i).source != entry.source)
             continue;
         if (i == 0) {
             m_entries[0] = entry;

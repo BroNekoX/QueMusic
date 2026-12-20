@@ -3,6 +3,7 @@
 
 #include "QualityHashCache.h"
 
+#include "ApiActions.h"
 #include "ApiCommon.h"
 
 #include <QDir>
@@ -111,9 +112,9 @@ QString QualityHashCache::resolve(const QString &hash, int quality) const
     return base;
 }
 
-QString QualityHashCache::baseOf(const QString &hash) const
+QString QualityHashCache::baseOf(const QString &hash, int source) const
 {
-    return m_baseOf.value(hash, hash);
+    return source == ApiSource::Kugou ? m_baseOf.value(hash, hash) : hash;
 }
 
 QStringList QualityHashCache::oldestFirst() const

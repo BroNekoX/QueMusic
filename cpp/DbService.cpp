@@ -39,6 +39,65 @@ void addColumnIfMissing(QSqlDatabase &db, const QString &table, const QString &c
         qWarning() << "add column failed:" << table << column << alter.lastError().text();
 }
 
+QString favoritesTableDefinition()
+{
+    return QStringLiteral(
+        "(id TEXT NOT NULL,"
+        "title TEXT NOT NULL,"
+        "artist TEXT,"
+        "cover TEXT,"
+        "source INTEGER NOT NULL,"
+        "duration INTEGER DEFAULT 0,"
+        "type TEXT NOT NULL,"
+        "folder_id INTEGER,"
+        "created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+        "PRIMARY KEY (type, id, source))");
+}
+
+bool sourceInFavoritesKey(QSqlQuery &query)
+{
+    if (!query.exec(QStringLiteral("PRAGMA table_info(favorites)")))
+        return false;
+    bool sourceInKey = false;
+    while (query.next()) {
+        if (query.value(1).toString() == QLatin1String("source"))
+            sourceInKey = query.value(5).toInt() > 0;
+    }
+    return sourceInKey;
+}
+
+void ensureFavoritesSchema(QSqlDatabase &db)
+{
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS favorites ") + favoritesTableDefinition())) {
+        qWarning() << "[db] 无法初始化收藏表:" << query.lastError();
+        return;
+    }
+    if (sourceInFavoritesKey(query))
+        return;
+
+    // UI 和守护进程可能同时启动。拿到写锁之后重新检查，整套迁移一次提交。
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        qWarning() << "[db] 无法启动收藏迁移:" << query.lastError();
+        return;
+    }
+    if (sourceInFavoritesKey(query)) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        return;
+    }
+    addColumnIfMissing(db, QStringLiteral("favorites"), QStringLiteral("folder_id"), QStringLiteral("INTEGER"));
+    const QString columns = QStringLiteral("id, title, artist, cover, source, duration, type, folder_id, created_at");
+    if (query.exec(QStringLiteral("CREATE TABLE favorites_new ") + favoritesTableDefinition())
+        && query.exec(QStringLiteral("INSERT INTO favorites_new (%1) SELECT %1 FROM favorites").arg(columns))
+        && query.exec(QStringLiteral("DROP TABLE favorites"))
+        && query.exec(QStringLiteral("ALTER TABLE favorites_new RENAME TO favorites"))
+        && query.exec(QStringLiteral("COMMIT")))
+        return;
+
+    qWarning() << "[db] 收藏迁移失败，恢复旧表:" << query.lastError();
+    query.exec(QStringLiteral("ROLLBACK"));
+}
+
 }
 
 class DbWorker;
@@ -331,18 +390,7 @@ void DbService::ensureSchema(QSqlDatabase &db)
         "singer TEXT DEFAULT '', "
         "duration INTEGER DEFAULT 0, "
         "FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE CASCADE)"));
-    query.exec(QStringLiteral(
-        "CREATE TABLE IF NOT EXISTS favorites ("
-        "id TEXT NOT NULL,"
-        "title TEXT NOT NULL,"
-        "artist TEXT,"
-        "cover TEXT,"
-        "source INTEGER NOT NULL,"
-        "duration INTEGER DEFAULT 0,"
-        "type TEXT NOT NULL,"
-        "folder_id INTEGER,"
-        "created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
-        "PRIMARY KEY (type, id))"));
+    ensureFavoritesSchema(db);
     query.exec(QStringLiteral(
         "CREATE TABLE IF NOT EXISTS playlists ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -364,7 +412,6 @@ void DbService::ensureSchema(QSqlDatabase &db)
     addColumnIfMissing(db, QStringLiteral("songs"), QStringLiteral("tag_artist"), QStringLiteral("TEXT DEFAULT ''"));
     addColumnIfMissing(db, QStringLiteral("songs"), QStringLiteral("tag_cover"), QStringLiteral("TEXT DEFAULT ''"));
     addColumnIfMissing(db, QStringLiteral("songs"), QStringLiteral("tagged"), QStringLiteral("INTEGER DEFAULT 0"));
-    addColumnIfMissing(db, QStringLiteral("favorites"), QStringLiteral("folder_id"), QStringLiteral("INTEGER"));
     addColumnIfMissing(db, QStringLiteral("folders"), QStringLiteral("sort_order"), QStringLiteral("INTEGER DEFAULT -1"));
 
     query.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_songs_folder ON songs(folder_id)"));

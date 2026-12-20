@@ -346,11 +346,13 @@ Item {
                 }
 
                 onClicked: (index) => {
+                    const item = model.get(index);
+                    const source = item.source ?? MusicApi.songSource;
                     MusicApi.playlistSong.clear();
-                    MusicApi.globalid = model.get(index).hash;
-                    MusicApi.getPlaylistSongs(model.get(index).hash,1,20);
+                    MusicApi.globalid = item.hash;
+                    MusicApi.getPlaylistSongs(item.hash, 1, 20, source);
                     playListSongsWindow.listType = 0;
-                    playListSongsWindow.opened(model.get(index));
+                    playListSongsWindow.opened(item, source);
                     Options.exitIndex = 2;
                 }
             }
@@ -474,7 +476,7 @@ Item {
                             MusicApi.globalid = toplistCard.hash;
                             playListSongsWindow.listType = 1;
                             MusicApi.getMusicToplist(1, 20, Number(toplistCard.hash), toplistCard.source);
-                            playListSongsWindow.opened(toplistCard.model);
+                            playListSongsWindow.opened(toplistCard.model, toplistCard.source);
                             Options.exitIndex = 2;
                         }
                     }
@@ -643,9 +645,9 @@ Item {
         function reload(page: int): void {
             const id = MusicApi.globalid;
             if (listType === 1)
-                MusicApi.getMusicToplist(page, 20, Number(id), MusicApi.songSource);
+                MusicApi.getMusicToplist(page, 20, Number(id), songSource);
             else
-                MusicApi.getPlaylistSongs(id, page, 20, MusicApi.songSource);
+                MusicApi.getPlaylistSongs(id, page, 20, songSource);
         }
         content: Item {
             QListView {

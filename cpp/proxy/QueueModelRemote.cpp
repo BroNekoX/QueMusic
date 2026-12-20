@@ -12,6 +12,8 @@
 #include <QCborValue>
 #include <QVector>
 
+#include <algorithm>
+
 namespace {
 
 constexpr std::size_t kMaxPendingOps = 128;
@@ -52,31 +54,30 @@ QueueModelRemote::QueueModelRemote(QueueModel *model, QObject *parent)
     connect(client, &IpcClient::eventReceived, this, &QueueModelRemote::onEventReceived);
 }
 
-void QueueModelRemote::noteOptimisticAppend(const QString &path)
+void QueueModelRemote::noteOptimisticAppend(const TrackKey &key)
 {
     PendingOp op;
     op.type = PendingOp::Append;
-    op.path1 = path;
+    op.track = key;
     pushPendingOp(std::move(op));
 }
 
-void QueueModelRemote::noteOptimisticAppendBatch(int count, const QString &firstPath,
-                                                 const QString &lastPath)
+void QueueModelRemote::noteOptimisticAppendBatch(const QVector<QueueTrack> &tracks)
 {
     PendingOp op;
     op.type = PendingOp::AppendBatch;
-    op.arg1 = count;
-    op.path1 = firstPath;
-    op.path2 = lastPath;
+    op.batch.reserve(tracks.size());
+    for (const auto &track : tracks)
+        op.batch.append(track.key());
     pushPendingOp(std::move(op));
 }
 
-void QueueModelRemote::noteOptimisticInsert(int index, const QString &path)
+void QueueModelRemote::noteOptimisticInsert(int index, const TrackKey &key)
 {
     PendingOp op;
     op.type = PendingOp::Insert;
     op.arg1 = index;
-    op.path1 = path;
+    op.track = key;
     pushPendingOp(std::move(op));
 }
 
@@ -218,7 +219,7 @@ void QueueModelRemote::handleChanged(const QCborMap &payload)
     if (op == QLatin1String("append")) {
         const QueueTrack track = QueueModel::itemFromCbor(payload.value(QStringLiteral("item")).toMap());
         if (!m_pendingOps.empty() && m_pendingOps.front().type == PendingOp::Append
-            && m_pendingOps.front().path1 == track.path) {
+            && m_pendingOps.front().track == track.key()) {
             m_pendingOps.pop_front();
         } else {
             m_model->applyRemoteAppend(track);
@@ -231,12 +232,10 @@ void QueueModelRemote::handleChanged(const QCborMap &payload)
     if (op == QLatin1String("appendBatch")) {
         const QVector<QueueTrack> tracks = parseTracks(payload.value(QStringLiteral("items")).toArray());
         const bool skipExisting = payload.value(QStringLiteral("skipExisting")).toBool(true);
-        const QString firstPath = tracks.isEmpty() ? QString() : tracks.first().path;
-        const QString lastPath = tracks.isEmpty() ? QString() : tracks.last().path;
         if (!m_pendingOps.empty() && m_pendingOps.front().type == PendingOp::AppendBatch
-            && m_pendingOps.front().arg1 == int(tracks.size())
-            && m_pendingOps.front().path1 == firstPath
-            && m_pendingOps.front().path2 == lastPath) {
+            && std::equal(tracks.cbegin(), tracks.cend(), m_pendingOps.front().batch.cbegin(),
+                          m_pendingOps.front().batch.cend(),
+                          [](const QueueTrack &track, const TrackKey &key) { return track.key() == key; })) {
             m_pendingOps.pop_front();
         } else {
             m_model->applyRemoteAppendBatch(tracks, skipExisting);
@@ -251,7 +250,7 @@ void QueueModelRemote::handleChanged(const QCborMap &payload)
         const QueueTrack track = QueueModel::itemFromCbor(payload.value(QStringLiteral("item")).toMap());
         if (!m_pendingOps.empty() && m_pendingOps.front().type == PendingOp::Insert
             && m_pendingOps.front().arg1 == index
-            && m_pendingOps.front().path1 == track.path) {
+            && m_pendingOps.front().track == track.key()) {
             m_pendingOps.pop_front();
         } else if (index >= 0) {
             m_model->applyRemoteInsert(index, track);
