@@ -61,7 +61,8 @@ bool ApiResultRouter::route(const QString &action, const QVariant &data, int sou
     const bool failed = message.contains("error");
     const QVariant info = message.contains("info") ? message.value("info") : data;
 
-    if (info.typeId() == QMetaType::QVariantList && action != ApiAction::Comments
+    if (source == ApiSource::Kugou && info.typeId() == QMetaType::QVariantList
+        && action != ApiAction::Comments
         && action != ApiAction::SearchMvs && action != ApiAction::SearchMvsCandidates)
         m_qualityCache->remember(info.toList());
 
@@ -152,6 +153,13 @@ bool ApiResultRouter::route(const QString &action, const QVariant &data, int sou
     QVariantList items = target.songs ? songList(info) : ApiCommon::normalizeList(info);
     if (target.emptyOnFailure && failed)
         items.clear();
+    for (QVariant &entry : items) {
+        QVariantMap item = entry.toMap();
+        if (!item.value(QStringLiteral("source")).isValid()) {
+            item.insert(QStringLiteral("source"), source);
+            entry = item;
+        }
+    }
     if (target.replace)
         target.model->clear();
     target.model->append(items);

@@ -62,10 +62,10 @@ public:
     Q_INVOKABLE void addToFolder(const QString &id, const QString &title,
                                  const QString &artist, const QString &cover,
                                  int source, int duration, int folderId);
-    Q_INVOKABLE void removeFavorite(const QString &id, const QString &type);
+    Q_INVOKABLE void removeFavorite(const QString &id, const QString &type, int source);
     // 在数据库工作线程中切换，成功提交后发出 favoriteChanged。
     void toggleSongFavorite(const FavoriteItem &song);
-    Q_INVOKABLE bool isFavorite(const QString &id, const QString &type) const;
+    Q_INVOKABLE bool isFavorite(const QString &id, const QString &type, int source) const;
     Q_INVOKABLE void refresh() { refreshModel(); }
 
     QString filterType() const { return m_filterType; }
@@ -86,7 +86,7 @@ signals:
     void countChanged();
     void loadingChanged();
     void favoriteStateChanged();
-    void favoriteChanged(const QString &id, const QString &type, bool favorite);
+    void favoriteChanged(const QString &id, const QString &type, int source, bool favorite);
     void errorOccurred(const QString &message);
 
 private:

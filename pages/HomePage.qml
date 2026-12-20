@@ -483,8 +483,9 @@ Item {
                         hotlistsWindow.mainTarget = homeMain
                         MusicApi.playlistSong.clear()
                         MusicApi.globalid = recomPlayRow.hash
-                        MusicApi.getPlaylistSongs(recomPlayRow.hash, 1, 20)
-                        hotlistsWindow.opened(recomPlayRow.model)
+                        const source = recomPlayRow.model.source ?? MusicApi.songSource
+                        MusicApi.getPlaylistSongs(recomPlayRow.hash, 1, 20, source)
+                        hotlistsWindow.opened(recomPlayRow.model, source)
                         Options.exitIndex = 1
                     }
                 }
@@ -670,9 +671,11 @@ Item {
             onClicked: (index) => {
                 hotlistsWindow.mainTarget = recommendWindow;
                 MusicApi.playlistSong.clear();
-                MusicApi.globalid = model.get(index).hash;
-                MusicApi.getPlaylistSongs(model.get(index).hash,1,20);
-                hotlistsWindow.opened(model.get(index));
+                const item = model.get(index);
+                const source = item.source ?? MusicApi.songSource;
+                MusicApi.globalid = item.hash;
+                MusicApi.getPlaylistSongs(item.hash, 1, 20, source);
+                hotlistsWindow.opened(item, source);
                 Options.exitIndex = 2;
             }
         }
@@ -752,8 +755,9 @@ Item {
                         hotlistsWindow.mainTarget = hotPlayWindow
                         MusicApi.playlistSong.clear()
                         MusicApi.globalid = hotPlayRow.hash
-                        MusicApi.getPlaylistSongs(hotPlayRow.hash, 1, 20)
-                        hotlistsWindow.opened(hotPlayRow.model)
+                        const source = hotPlayRow.model.source ?? MusicApi.songSource
+                        MusicApi.getPlaylistSongs(hotPlayRow.hash, 1, 20, source)
+                        hotlistsWindow.opened(hotPlayRow.model, source)
                         Options.exitIndex = 2
                     }
                 }
@@ -892,7 +896,7 @@ Item {
                 onEnded: {
                     if(MusicApi.playlistSong.count % 20 === 0 && MusicApi.playlistSong.count !== 0) {
                         const tagid = hotlistsWindow.id;
-                        MusicApi.getPlaylistSongs(tagid,MusicApi.playlistSong.count / 20 + 1,20);
+                        MusicApi.getPlaylistSongs(tagid, MusicApi.playlistSong.count / 20 + 1, 20, hotlistsWindow.songSource);
                         isEnd = false;
                     } else {
                         if(MusicApi.playlistSong.count !== 0) {

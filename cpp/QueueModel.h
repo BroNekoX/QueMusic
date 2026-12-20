@@ -4,6 +4,8 @@
 #ifndef QUEUEMODEL_H
 #define QUEUEMODEL_H
 
+#include "TrackKey.h"
+
 #include <QAbstractListModel>
 #include <QCborArray>
 #include <QCborMap>
@@ -25,6 +27,7 @@ struct QueueTrack {
     int source = -1;
 
     bool operator==(const QueueTrack &other) const = default;
+    TrackKey key() const { return {path, source}; }
 
     static QueueTrack fromMap(const QVariantMap &item)
     {
@@ -175,7 +178,7 @@ public:
     Q_INVOKABLE void moveTo(int from, int to);
     Q_INVOKABLE void remove(int index, int count = 1);
     Q_INVOKABLE void clear();
-    Q_INVOKABLE int indexOfPath(const QString &path) const;
+    Q_INVOKABLE int indexOfTrack(const QString &path, int source) const;
 
     Q_INVOKABLE void savePlaylist(const QString &name);
     Q_INVOKABLE void loadPlaylist(int id);
@@ -225,7 +228,7 @@ private:
     void reindexFrom(int index);
 
     QVector<QueueTrack> m_items;
-    QHash<QString, int> m_indexOfPath;
+    QHash<TrackKey, int> m_indexOfTrack;
     int m_playListIndex = -1;
     SavedPlaylistsModel *m_savedPlaylists = nullptr;
     PlaylistPreviewModel *m_preview = nullptr;

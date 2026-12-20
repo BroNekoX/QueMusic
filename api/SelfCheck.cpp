@@ -16,6 +16,7 @@
 #include "audio/AudioDsp.h"
 #include "audio/FfmpegDecoder.h"
 #include "module/StreamCacheManager.h"
+#include "playback/PlaybackHistory.h"
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -420,6 +421,57 @@ void checkStreamCache(Report &report)
                  && QFile::exists(other), "stream cache clears only owned files");
 }
 
+void checkFavoritesSchema(Report &report)
+{
+    const QString connection = QStringLiteral("selfcheck_favorites_schema");
+    {
+        auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(QStringLiteral(":memory:"));
+        const bool opened = db.open();
+        QSqlQuery query(db);
+        // 模拟升级前的收藏表和一条具有收藏夹与时间的原始记录。
+        const bool seeded = opened && query.exec(QStringLiteral(
+            "CREATE TABLE favorites (id TEXT NOT NULL, title TEXT NOT NULL,"
+            "artist TEXT, cover TEXT, source INTEGER NOT NULL, duration INTEGER DEFAULT 0,"
+            "type TEXT NOT NULL, folder_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,"
+            "PRIMARY KEY (type, id))"))
+            && query.exec(QStringLiteral(
+                "INSERT INTO favorites VALUES ('123','Original','Artist','cover',1,12,"
+                "'song',42,'2026-01-02 03:04:05')"));
+        report.check(seeded, "seed legacy favorites schema");
+        if (seeded) {
+            DbService::ensureSchema(db);
+            DbService::ensureSchema(db);
+            report.check(query.exec(QStringLiteral(
+                "SELECT 1 FROM favorites WHERE id='123' AND type='song' AND source=1 "
+                "AND title='Original' AND artist='Artist' AND cover='cover' AND duration=12 "
+                "AND folder_id=42 AND created_at='2026-01-02 03:04:05'")) && query.next(),
+                "migration keeps original favorite fields");
+            query.finish();
+            report.check(query.exec(QStringLiteral(
+                "INSERT INTO favorites (id,title,source,type) VALUES ('123','Other',5,'song')")),
+                "same favorite ID from a second source can be inserted");
+            report.check(!query.exec(QStringLiteral(
+                "INSERT INTO favorites (id,title,source,type) VALUES ('123','Duplicate',1,'song')")),
+                "same favorite ID from the same source remains unique");
+        }
+    }
+    QSqlDatabase::removeDatabase(connection);
+}
+
+void checkHistorySource(Report &report)
+{
+    PlaybackHistory history;
+    const HistoryEntry first{"Original", "", "123", "", ApiSource::Netease};
+    const HistoryEntry other{"Other", "", "123", "", ApiSource::AppleMusic};
+    history.applyRemoteAdd(first);
+    history.applyRemoteAdd(other);
+    history.applyRemoteAdd(first);
+    report.check(history.rowCount() == 2, "history keeps shared IDs across sources");
+    report.check(history.get(0).value(QStringLiteral("source")).toInt() == first.source,
+                 "history moves only the matching source to the front");
+}
+
 void checkAudioDspLimiter(Report &report)
 {
     AudioDsp dsp;
@@ -645,6 +697,8 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkLyrics(report);
     checkFfmpegDecoder(report);
     checkStreamCache(report);
+    checkFavoritesSchema(report);
+    checkHistorySource(report);
     checkAudioDspLimiter(report);
     checkPlaybackCursor(report);
     checkPlaybackRequests(context.qualityCache, report);
@@ -655,7 +709,7 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
         for (int quality = 0; quality <= 3; ++quality)
             report.check(context.qualityCache->resolve(probe, quality) == probe,
                          "quality cache passthrough");
-        report.check(context.qualityCache->baseOf(probe) == probe,
+        report.check(context.qualityCache->baseOf(probe, ApiSource::Kugou) == probe,
                      "quality cache base passthrough");
     } else {
         report.check(false, "quality cache missing");

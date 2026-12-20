@@ -37,9 +37,10 @@ Item {
 
 
 
-    function opened(info: var): void {
+    function opened(info: var, source: int): void {
         if (!info)
             return;
+        root.songSource = source;
         root.id = info.hash || info.id;
         root.title = info.title || "";
         root.artist = info.artist || "";
@@ -48,7 +49,7 @@ Item {
         root.duration = info.duration || 0;
         root.playcount = info.playcount || 0;
         loadWidget.active = true;
-        if (FavoritePlaylists.isFavorite(root.id, "playlist")) {
+        if (FavoritePlaylists.isFavorite(root.id, "playlist", root.songSource)) {
             favoriteButton.iconColor = Theme.themeColor
         } else {
             favoriteButton.iconColor = Theme.textColor
@@ -161,7 +162,7 @@ Item {
             if (!item || !item.hash)
                 continue;
             rows.push({ name: item.title, path: item.hash,
-                        artist: item.artist, source: item.source || root.songSource });
+                        artist: item.artist, source: item.source ?? root.songSource });
         }
         const added = rows.length > 0 ? Options.queue.appendBatch(rows) : 0;
         if (added === 0) {
@@ -527,8 +528,8 @@ Item {
                 buttonColor: Theme.sideColor
                 tipText: "收藏"
                 onClicked: {
-                    if (FavoritePlaylists.isFavorite(root.id, "playlist")) {
-                        FavoritePlaylists.removeFavorite(root.id, "playlist");
+                    if (FavoritePlaylists.isFavorite(root.id, "playlist", root.songSource)) {
+                        FavoritePlaylists.removeFavorite(root.id, "playlist", root.songSource);
                         Options.warned("已取消收藏", 0);
                         iconColor = Theme.textColor
                     } else {
