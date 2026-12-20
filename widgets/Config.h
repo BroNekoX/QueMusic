@@ -66,9 +66,6 @@ public:
     set(int, shuffleAvoid, 2) \
     set(bool, mediaControls, true) \
     set(bool, autoRestoreQueue, true) \
-    set(QString, playHistory, QStringLiteral("[]")) \
-    set(QString, lastQueue, QStringLiteral("[]")) \
-    set(int, lastQueueIndex, -1) \
     set(QString, lastSongName, QString()) \
     set(QString, lastSongArtist, QString()) \
     set(QString, lastSongCover, QString()) \
