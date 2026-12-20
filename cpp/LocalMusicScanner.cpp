@@ -3,7 +3,6 @@
 #include "LocalMusicScanner.h"
 
 #include "module/CoverHelper.h"
-#include "DbService.h"
 #include "SearchResultModel.h"
 #include <QDir>
 #include <QDirIterator>
@@ -377,7 +376,7 @@ void LocalMusicScanner::startScan()
 
     const LocalScanWorker::ScanRequest request{m_folder.toLocalFile(), m_nameFilters, m_showDirs,
                                                 m_recursive, m_sortField, m_sortReversed,
-                                                DbService::cacheDir(), gen};
+                                                CoverHelper::cacheDir(), gen};
 
     if (!m_scanning) {
         m_scanning = true;

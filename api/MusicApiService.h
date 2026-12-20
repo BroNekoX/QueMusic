@@ -304,6 +304,8 @@ private:
     void dispatchSearch(const SearchRequests::Request &request);
     SearchRequests m_searchRequests;
     void send(const QString &action, const QVariantMap &args, int source, bool tracked = true);
+    void requestMusicInfoAtQuality(const QString &hash, int type, int source, int quality,
+                                   bool retry);
     void sendResolved(const QString &action, const QVariantMap &args, int resolvedSource,
                       bool tracked);
     void refreshCredentials();

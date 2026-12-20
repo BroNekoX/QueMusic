@@ -193,10 +193,9 @@ MusicApiService::MusicApiService(QObject *parent)
             [this](const QString &action, const QVariantMap &args, int source) {
                 send(action, args, source, true);
             });
-    m_playback->setSoundQuality(m_soundQuality);
     connect(m_playback.get(), &PlaybackCoordinator::lowQualityRequested, this,
             [this](const QString &hash, int source) {
-                getMusicInfoAtQuality(hash, 0, source, 0);
+                requestMusicInfoAtQuality(hash, 0, source, 0, true);
             });
     connect(m_playback.get(), &PlaybackCoordinator::downloadRequested, this,
             [this](const QString &url, const QString &fileName, const QVariantMap &meta) {
@@ -216,8 +215,10 @@ MusicApiService::MusicApiService(QObject *parent)
     m_source = config->mainMusicSource();
     m_soundQuality = qBound(0, config->soundQuality(), 3);
     m_downloader.setDownloadPath(config->downloadFolder());
-    if (m_playback)
+    if (m_playback) {
         m_playback->setDefaultSource(m_source);
+        m_playback->setSoundQuality(m_soundQuality);
+    }
     connect(config, &Config::mainMusicSourceChanged, this, [this, config] {
         const int source = config->mainMusicSource();
         if (m_source == source)
@@ -905,9 +906,14 @@ void MusicApiService::getMusicInfo(const QString &hash, int type, int source)
         return;
     }
 
-    if (type == 0) m_playback->beginPlay(playHash, resolved);
+    QVariantMap args{{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}};
+    if (type == 0) {
+        const int request = m_playback->beginPlay(playHash, resolved);
+        if (resolved >= ApiSource::PluginBase)
+            args.insert(ApiArg::PlayRequest, request);
+    }
 
-    sendResolved(ApiAction::MusicInfo, {{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}}, resolved, type != 2);
+    sendResolved(ApiAction::MusicInfo, args, resolved, type != 2);
 }
 
 QVariantList MusicApiService::sourcePlugins() const
@@ -1031,6 +1037,12 @@ void MusicApiService::revealInFileManager(const QString &path)
 void MusicApiService::getMusicInfoAtQuality(const QString &hash, int type, int source,
                                             int quality)
 {
+    requestMusicInfoAtQuality(hash, type, source, quality, false);
+}
+
+void MusicApiService::requestMusicInfoAtQuality(const QString &hash, int type, int source,
+                                               int quality, bool retry)
+{
     const int resolved = resolveSource(source);
     const int bounded = qBound(0, quality, 3);
     SourceCredentials credentials = m_credentials.value(resolved);
@@ -1041,9 +1053,15 @@ void MusicApiService::getMusicInfoAtQuality(const QString &hash, int type, int s
     const QString playHash = resolved == ApiSource::Kugou
                                  ? m_qualityCache->resolve(hash, bounded)
                                  : hash;
-    sendResolved(ApiAction::MusicInfo,
-                 {{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}},
-                 resolved, type != 2);
+    QVariantMap args{{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}};
+    if (type == 0 && retry) {
+        m_playback->expectPlayHash(playHash);
+    } else if (type == 0) {
+        const int request = m_playback->beginPlay(playHash, resolved);
+        if (resolved >= ApiSource::PluginBase)
+            args.insert(ApiArg::PlayRequest, request);
+    }
+    sendResolved(ApiAction::MusicInfo, args, resolved, type != 2);
 
     if (MusicSource *provider = m_registry.source(resolved))
         provider->applyCredentials(m_credentials.value(resolved));
@@ -1068,7 +1086,9 @@ void MusicApiService::invalidatePlayRequest()
 
 void MusicApiService::getLyricInfo(const QString &hash, int duration, int source)
 {
-    send(ApiAction::LyricInfo, {{ApiArg::Hash, hash}, {ApiArg::Duration, duration}}, source, false);
+    const int resolved = resolveSource(source);
+    m_playback->expectPlaybackLyrics(hash, resolved);
+    send(ApiAction::LyricInfo, {{ApiArg::Hash, hash}, {ApiArg::Duration, duration}}, resolved, false);
 }
 
 void MusicApiService::getPersonalFm(int page, int pageSize, int source)

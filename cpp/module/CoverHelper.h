@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QObject>
 #include <QString>
+#include <QUrl>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 namespace TagLib {
@@ -26,8 +27,9 @@ public:
     // 只读缓存不解析标签，用于播放时立刻显示列表里已提取过的封面
     QString cachedCover(const QString &sourcePath) const;
     Q_INVOKABLE void findEmbeddedCoverAsync(const QString &sourcePath);
-    Q_INVOKABLE void clearCache();
-    Q_INVOKABLE void setCacheDir(const QString &path);
+    Q_INVOKABLE bool clearCache();
+    Q_INVOKABLE bool selectCacheFolder(const QUrl &folder);
+    static QString cacheDir();
     Q_INVOKABLE void pruneCache(int maxMB);
 
 signals:
@@ -54,8 +56,6 @@ public:
 
 private:
     static Metadata metadataFromTag(TagLib::FileRef &ref);
-
-    QString m_cacheDir;
 };
 
 #endif // COVERHELPER_H

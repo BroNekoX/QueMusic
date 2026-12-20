@@ -6,9 +6,11 @@
 #include "ApiActions.h"
 #include "ApiCommon.h"
 #include "ApiResultRouter.h"
+#include "DbService.h"
 #include "LyricTimeline.h"
 #include "MusicSource.h"
 #include "OnlineListModel.h"
+#include "PlaybackCoordinator.h"
 #include "PlaybackCursor.h"
 #include "QualityHashCache.h"
 #include "SearchRequests.h"
@@ -24,6 +26,7 @@
 #include <QMetaObject>
 #include <QModelIndex>
 #include <QSet>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtEndian>
@@ -532,6 +535,127 @@ void checkPlaybackCursor(Report &report)
     }
 }
 
+void checkPlaybackRequests(QualityHashCache *cache, Report &report)
+{
+    if (!cache)
+        return;
+
+    PlaybackCoordinator coordinator(cache);
+    QStringList played;
+    QStringList downloads;
+    QStringList shownLyrics;
+    int failures = 0;
+    QObject::connect(&coordinator, &PlaybackCoordinator::urlplay, &coordinator,
+                     [&](auto, auto, auto, auto, auto, const QString &hash, int) { played.append(hash); });
+    QObject::connect(&coordinator, &PlaybackCoordinator::downloadRequested, &coordinator,
+                     [&](auto, const QString &name, auto) { downloads.append(name); });
+    QObject::connect(&coordinator, &PlaybackCoordinator::lyricsReady, &coordinator,
+                     [&](const QVariantList &lyrics, auto) {
+                         shownLyrics.append(lyrics.value(0).toMap().value("text").toString());
+                     });
+    QObject::connect(&coordinator, &PlaybackCoordinator::playFailed, &coordinator,
+                     [&](auto, int) { ++failures; });
+
+    const int source = ApiSource::Netease;
+    auto info = [](const QString &hash, int type, bool available = true) {
+        return QVariantMap{{"hash", hash}, {"type", type}, {"fileName", hash},
+                           {"url", available ? QStringLiteral("file:///sample.mp3") : QString()}};
+    };
+    auto lyrics = [](const QString &hash) {
+        return QVariantMap{{"hash", hash}, {"info", QVariantList{QVariantMap{{"text", hash}}}}};
+    };
+
+    coordinator.beginPlay("playing", source);
+    coordinator.handleMusicInfo(info("playing", 0), source);
+    coordinator.handleMusicInfo(info("playing", 1, false), source);
+    coordinator.handleLyricInfo(lyrics("playing"), source);
+    for (int i = 0; i < 34; ++i)
+        coordinator.handleMusicInfo(info(QString::number(i), 1), source);
+    for (int i = 0; i < 34; ++i)
+        coordinator.handleLyricInfo(lyrics(QString::number(i)), source);
+    report.check(shownLyrics == QStringList{"playing"}, "download lyrics stay off playback");
+    report.check(failures == 0, "download failure stays off playback");
+    report.check(downloads.size() == 34, "delayed lyrics preserve all download tasks");
+
+    coordinator.expectPlaybackLyrics("shared", source);
+    coordinator.handleMusicInfo(info("shared", 1), source);
+    coordinator.handleLyricInfo(lyrics("shared"), ApiSource::Spotify);
+    coordinator.beginPlay("next", source);
+    report.check(downloads.size() == 34, "download lyrics match source");
+    coordinator.handleLyricInfo(lyrics("shared"), source);
+    report.check(downloads.size() == 35 && shownLyrics == QStringList{"playing"},
+                 "expired playback lyrics still finish matching download");
+
+    const int plugin = ApiSource::PluginBase;
+    coordinator.setSourcePlugins({plugin, plugin + 1});
+    auto pluginResult = info("same-track", 0);
+    const int expired = coordinator.beginPlay("same-track", source);
+    coordinator.handleMusicInfo(info("same-track", 0, false), source);
+    coordinator.invalidate();
+    const int active = coordinator.beginPlay("same-track", source);
+    coordinator.handleMusicInfo(info("same-track", 0, false), source);
+    pluginResult.insert(ApiArg::PlayRequest, expired);
+    coordinator.handleMusicInfo(pluginResult, plugin);
+    report.check(played.size() == 1, "stale plugin result for same song discarded");
+    pluginResult.insert(ApiArg::PlayRequest, active);
+    coordinator.handleMusicInfo(pluginResult, plugin);
+    coordinator.handleMusicInfo(pluginResult, plugin + 1);
+    report.check(played.size() == 2, "only one plugin result starts playback");
+
+    coordinator.setSourcePlugins({});
+    QObject::connect(&coordinator, &PlaybackCoordinator::lowQualityRequested, &coordinator,
+                     [&coordinator](auto, int) { coordinator.expectPlayHash("standard"); });
+    coordinator.beginPlay("high-quality", ApiSource::Kugou);
+    coordinator.handleMusicInfo(info("high-quality", 0, false), ApiSource::Kugou);
+    coordinator.handleMusicInfo(info("high-quality", 0), ApiSource::Kugou);
+    coordinator.handleMusicInfo(info("standard", 0), ApiSource::Kugou);
+    report.check(played.size() == 3 && played.last() == QStringLiteral("standard"),
+                 "only current quality request can resolve playback");
+}
+
+void checkDatabaseMigration(Report &report)
+{
+    QTemporaryDir tmp;
+    if (!tmp.isValid()) {
+        report.check(false, "database migration test directory");
+        return;
+    }
+
+    const QString target = tmp.filePath(QStringLiteral("target.db"));
+    report.check(DbService::dbWritable(target) && !QFile::exists(target),
+                 "writability probe leaves migration target unused");
+
+    const QString seedConnection = QStringLiteral("selfcheck_migration_source");
+    const QString source = tmp.filePath(QStringLiteral("source.db"));
+    {
+        auto seed = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), seedConnection);
+        seed.setDatabaseName(source);
+        const bool opened = seed.open();
+        QSqlQuery query(seed);
+        const bool written = opened && query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+                             && query.next() && query.value(0).toString() == QLatin1String("wal")
+                             && query.exec(QStringLiteral("CREATE TABLE favorites (id INTEGER)"))
+                             && query.exec(QStringLiteral("INSERT INTO favorites VALUES (42)"));
+        report.check(written, "seed database migration with uncheckpointed WAL");
+        if (written)
+            report.check(DbService::migrateFrom(source, target), "migrate database snapshot");
+    }
+    QSqlDatabase::removeDatabase(seedConnection);
+
+    const QString verifyConnection = QStringLiteral("selfcheck_migration_target");
+    {
+        auto copy = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), verifyConnection);
+        copy.setDatabaseName(target);
+        copy.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        const bool opened = copy.open();
+        QSqlQuery query(copy);
+        report.check(opened && query.exec(QStringLiteral("SELECT id FROM favorites"))
+                         && query.next() && query.value(0).toInt() == 42,
+                     "migration retains data from WAL");
+    }
+    QSqlDatabase::removeDatabase(verifyConnection);
+}
+
 } // namespace
 
 QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
@@ -551,6 +675,8 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkSearchRequests(report);
     checkAudioDspLimiter(report);
     checkPlaybackCursor(report);
+    checkPlaybackRequests(context.qualityCache, report);
+    checkDatabaseMigration(report);
 
     if (context.qualityCache) {
         const QString probe = "__quemusic_selfcheck__";

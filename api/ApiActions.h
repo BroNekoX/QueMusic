@@ -99,6 +99,7 @@ inline const QString SingerId = "singerid";
 inline const QString Area = "area";
 inline const QString Hash = "hash";
 inline const QString Duration = "duration";
+inline const QString PlayRequest = "playRequest";
 
 inline int intValue(const QVariantMap &args, const QString &key, int fallback = 0)
 {
