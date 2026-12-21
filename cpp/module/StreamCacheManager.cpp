@@ -29,6 +29,7 @@ constexpr int kReadyGateMaxWaitMs = 2500;
 constexpr int kFetchTimeoutMs = 15000;           // 传输超时（无数据交换才计时，长歌不受影响）
 constexpr int kProbeTimeoutMs = 8000;            // 探测小请求快速失败，尽快回退乐观流式
 constexpr int kProgressIntervalMs = 500;         // progressed 节流间隔
+constexpr int kPruneIntervalMs = 1000;
 constexpr int kRetryDelaysMs[] = {1000, 2000, 4000};   // 已起播会话断线后的续传退避
 
 // 与 MvProxy / DownloadManager 一致的浏览器 UA：不少音频 CDN 缺 UA 直接 403
@@ -568,24 +569,29 @@ StreamCacheManager::StreamCacheManager(QObject *parent)
     : QObject(parent)
     , m_nam(new QNetworkAccessManager(this))
 {
+    m_pruneTimer.setSingleShot(true);
+    m_pruneTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_pruneTimer, &QTimer::timeout, this, &StreamCacheManager::pruneLru);
 }
 
 void StreamCacheManager::setCacheDir(const QString &dir)
 {
-    if (!QDir::isAbsolutePath(dir)) {
-        m_cacheDir.clear();
-        return;
-    }
-    const QString normalized = QDir(dir).absolutePath();
+    const QString normalized = QDir::isAbsolutePath(dir) ? QDir(dir).absolutePath() : QString();
     if (normalized == m_cacheDir)
         return;
     m_cacheDir = normalized;
+    m_pruneTimer.stop();
+    m_lastPrune.invalidate();
     ensureDir();
 }
 
 void StreamCacheManager::setLimitBytes(qint64 bytes)
 {
+    if (m_limitBytes == bytes)
+        return;
     m_limitBytes = bytes;
+    m_pruneTimer.stop();
+    m_lastPrune.invalidate();
 }
 
 StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMap &headers,
@@ -618,12 +624,10 @@ StreamCacheSession *StreamCacheManager::obtain(const QUrl &url, const QVariantMa
 
     if (QFileInfo(paths.partPath).isSymLink() || QFileInfo(paths.finalPath).isSymLink())
         return nullptr;
-    // LRU 在建会话前做：本次要用的文件必须先进保护名单
-    pruneLru(QSet<QString>{ paths.partPath, paths.finalPath });
-
     auto *session = new StreamCacheSession(this, url, key, paths.partPath, paths.finalPath);
     m_sessions.insert(paths.partPath, session);
     session->m_refCount = 1;
+    requestPrune();
     const QFileInfo hitInfo(paths.finalPath);
     if (hitInfo.isFile() && hitInfo.size() > 0) {
         // 完整命中：直接播本地文件（可离线）。信号按 queued 补发（调用方还没 connect）
@@ -658,7 +662,7 @@ void StreamCacheManager::release(StreamCacheSession *s)
     s->handleReleased();
     s->deleteLater();
     onSessionSettled();
-    pruneLru({});
+    requestPrune();
 }
 
 void StreamCacheManager::discard(StreamCacheSession *s)
@@ -732,11 +736,24 @@ QSet<QString> StreamCacheManager::protectedSessionPaths() const
     return paths;
 }
 
-// 按 mtime 淘汰空闲文件（含未完成分片），始终保护活动会话和本次准备续传的文件。
-void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
+void StreamCacheManager::requestPrune()
 {
-    if (m_limitBytes <= 0)
+    if (m_limitBytes <= 0 || m_cacheDir.isEmpty())
         return;
+    const qint64 remaining = m_lastPrune.isValid() ? kPruneIntervalMs - m_lastPrune.elapsed() : 0;
+    if (remaining <= 0) {
+        m_pruneTimer.stop();
+        pruneLru();
+    } else if (!m_pruneTimer.isActive()) {
+        // 切歌常连续归还与新建会话，合并它们的目录扫描。
+        m_pruneTimer.start(int(remaining));
+    }
+}
+
+// 使用执行时的会话保护名单，按修改时间淘汰空闲文件（含未完成分片）。
+void StreamCacheManager::pruneLru()
+{
+    m_lastPrune.start();
     const QFileInfoList files = cacheFiles(m_cacheDir);
     qint64 total = 0;
     for (const QFileInfo &fi : files)
@@ -744,8 +761,7 @@ void StreamCacheManager::pruneLru(const QSet<QString> &extraProtected)
     if (total <= m_limitBytes)
         return;
 
-    QSet<QString> protect = protectedSessionPaths();
-    protect.unite(extraProtected);
+    const QSet<QString> protect = protectedSessionPaths();
     QMultiMap<qint64, QFileInfo> byMtime;   // key = mtime，老在前
     for (const QFileInfo &fi : files) {
         const QString path = fi.absoluteFilePath();

@@ -48,7 +48,7 @@ Item {
     }
 
     function toggleChoose(key: var, index: int): void {
-        const on = filePage.chooseIndex.indexOf(key) === -1
+        const on = !filePage.chooseSet.has(key)
         filePage.chooseIndex = on
             ? filePage.chooseIndex.concat([key])
             : filePage.chooseIndex.filter(value => value !== key);
@@ -192,16 +192,17 @@ Item {
             return;
         }
         const rows = [];
+        const selected = filePage.chooseSet;
         if (filePage.setMode === 3) {
             for (let i = 0; i < Songs.rowCount(); i++) {
                 const song = Songs.get(i);
-                if (!song || !song.path || filePage.chooseIndex.indexOf(song.songId) === -1) continue;
+                if (!song || !song.path || !selected.has(song.songId)) continue;
                 rows.push({ name: song.name, path: song.path, artist: song.artist || "", source: -1 });
             }
         } else if (filePage.setMode === 4) {
             for (let j = 0; j < localFileModel.count; j++) {
                 const path = localFileModel.get(j, "fileUrl").toString();
-                if (filePage.chooseIndex.indexOf(path) === -1) continue;
+                if (!selected.has(path)) continue;
                 // 标题/歌手由 LocalMusicScanner 后台解析，不再同步开 TagLib
                 const title = localFileModel.get(j, "title") || "";
                 const artist = localFileModel.get(j, "artist") || "";

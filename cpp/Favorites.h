@@ -63,6 +63,7 @@ public:
                                  const QString &artist, const QString &cover,
                                  int source, int duration, int folderId);
     Q_INVOKABLE void removeFavorite(const QString &id, const QString &type, int source);
+    Q_INVOKABLE void removeFavorites(const QVariantList &entries, const QString &type);
     // 在数据库工作线程中切换，成功提交后发出 favoriteChanged。
     void toggleSongFavorite(const FavoriteItem &song);
     Q_INVOKABLE bool isFavorite(const QString &id, const QString &type, int source) const;
@@ -87,6 +88,7 @@ signals:
     void loadingChanged();
     void favoriteStateChanged();
     void favoriteChanged(const QString &id, const QString &type, int source, bool favorite);
+    void removeFavoritesFinished(int removedCount, const QString &error);
     void errorOccurred(const QString &message);
 
 private:
@@ -94,7 +96,7 @@ private:
     void applyItems(const QVector<FavoriteItem> &items);
     void applyFilter();
     void setLoading(bool loading);
-    void bumpRevision();
+    static void bumpRevision();
     void writeFavorite(const QString &id, const QString &title, const QString &artist,
                        const QString &cover, int source, int duration,
                        const QString &type, int folderId, bool moveExisting);

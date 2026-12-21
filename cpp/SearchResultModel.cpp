@@ -88,11 +88,10 @@ QVariantMap SearchResultModel::getRow(int index) const
     map.insert(QStringLiteral("fileSize"), r.size);
     map.insert(QStringLiteral("fileModified"), r.modified);
     map.insert(QStringLiteral("title"), r.title);
-    map.insert(QStringLiteral("artist"), r.artist);
+    map.insert(QStringLiteral("artist"), r.artist.isEmpty() ? r.singer : r.artist);
     map.insert(QStringLiteral("cover"), r.coverUrl);
     map.insert(QStringLiteral("songId"), r.songId);
     map.insert(QStringLiteral("folderId"), r.folderId);
-    map.insert(QStringLiteral("artist"), r.singer);
     map.insert(QStringLiteral("duration"), r.duration);
     map.insert(QStringLiteral("tagTitle"), r.tagTitle);
     map.insert(QStringLiteral("tagArtist"), r.tagArtist);

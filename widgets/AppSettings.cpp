@@ -1,8 +1,12 @@
 #include "AppSettings.h"
 
 #include <QColor>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QMetaType>
+#include <QSaveFile>
 
 namespace {
 
@@ -50,6 +54,26 @@ void AppSettings::remove(const QString &group, const QString &key)
 void AppSettings::sync()
 {
     settings().sync();
+}
+
+QJsonDocument AppSettings::loadPlaybackState(const QString &fileName)
+{
+    QFile file(QFileInfo(settings().fileName()).absoluteDir().filePath(fileName));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.readAll());
+}
+
+bool AppSettings::savePlaybackState(const QString &fileName, const QJsonDocument &state)
+{
+    const QDir dir = QFileInfo(settings().fileName()).absoluteDir();
+    if (!QDir().mkpath(dir.absolutePath()))
+        return false;
+    QSaveFile file(dir.filePath(fileName));
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray data = state.toJson(QJsonDocument::Compact);
+    return file.write(data) == data.size() && file.commit();
 }
 
 SettingsFile::SettingsFile(const QString &path)

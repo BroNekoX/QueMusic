@@ -195,7 +195,8 @@ QString CoverHelper::findLocalCover(const QString &sourcePath)
 }
 
 QString CoverHelper::readCoverFromTag(const QString &sourcePath, const QString &cacheDir,
-                                      Metadata *metaOut, bool *failedOut)
+                                      Metadata *metaOut, bool *failedOut,
+                                      MediaSidecar::DirectoryIndex *sidecars)
 {
     if (failedOut)
         *failedOut = false;
@@ -213,7 +214,7 @@ QString CoverHelper::readCoverFromTag(const QString &sourcePath, const QString &
     if (!QDir::isAbsolutePath(cacheDir) || dir.isSymLink() || dir.isJunction()
         || !QDir().mkpath(cacheDir) || !isCoverCacheDir(cacheDir)) {
         if (metaOut)
-            *metaOut = readMetadata(fi);
+            *metaOut = readMetadata(fi, nullptr, sidecars);
         if (failedOut)
             *failedOut = true;
         return {};
@@ -226,7 +227,7 @@ QString CoverHelper::readCoverFromTag(const QString &sourcePath, const QString &
     const bool hasJpg = QFileInfo::exists(cachedJpg);
     if (hasJpg || QFileInfo::exists(cachedPng)) {
         if (metaOut)
-            *metaOut = readMetadata(fi);
+            *metaOut = readMetadata(fi, nullptr, sidecars);
         return QUrl::fromLocalFile(hasJpg ? cachedJpg : cachedPng).toString();
     }
 
@@ -238,7 +239,7 @@ QString CoverHelper::readCoverFromTag(const QString &sourcePath, const QString &
         return QString();
     }
     if (metaOut)
-        *metaOut = readMetadata(fi, &ref);
+        *metaOut = readMetadata(fi, &ref, sidecars);
 
     TagLib::ByteVector coverData;
 
@@ -364,12 +365,13 @@ void CoverHelper::findEmbeddedCoverAsync(const QString &sourcePath)
     }));
 }
 
-CoverHelper::Metadata CoverHelper::readMetadata(const QFileInfo &fileInfo, TagLib::FileRef *openRef)
+CoverHelper::Metadata CoverHelper::readMetadata(const QFileInfo &fileInfo, TagLib::FileRef *openRef,
+                                                MediaSidecar::DirectoryIndex *sidecars)
 {
     Metadata meta;
 
     // 同名.json:人工补全=>TAG
-    QFile json(MediaSidecar::existingPath(fileInfo, QStringLiteral(".json")));
+    QFile json(MediaSidecar::existingPath(fileInfo, QStringLiteral(".json"), sidecars));
     if (!json.fileName().isEmpty() && json.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(json.readAll());
         if (doc.isObject()) {
@@ -410,11 +412,13 @@ CoverHelper::Metadata CoverHelper::metadataFromTag(TagLib::FileRef &ref)
         meta.artist = tagToQString(tag->artist());
     }
 
-    const TagLib::PropertyMap properties = ref.file()->properties();
-    if (meta.title.isEmpty())
-        meta.title = propertyFirst(properties, { "TITLE" });
-    if (meta.artist.isEmpty())
-        meta.artist = propertyFirst(properties, { "ARTIST", "ALBUMARTIST" });
+    if (meta.title.isEmpty() || meta.artist.isEmpty()) {
+        const TagLib::PropertyMap properties = ref.file()->properties();
+        if (meta.title.isEmpty())
+            meta.title = propertyFirst(properties, { "TITLE" });
+        if (meta.artist.isEmpty())
+            meta.artist = propertyFirst(properties, { "ARTIST", "ALBUMARTIST" });
+    }
 
     if (const TagLib::AudioProperties *audio = ref.audioProperties())
         meta.duration = audio->lengthInSeconds();

@@ -35,6 +35,7 @@ QString localFile(const QString &path)
 }
 
 constexpr int kStreamStartTimeoutMs = 15000;   // 在线缓存起播看门狗：这么久还没进展就回退直连
+const auto kQueueStateFile = QStringLiteral("playback-queue.json");
 
 }
 
@@ -1557,10 +1558,25 @@ void Playback::saveQueue()
             {QStringLiteral("source"), track.source}
         });
     }
-    Config::instance()->set_lastQueue(
-        QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
-    Config::instance()->set_lastQueueIndex(m_queue.playListIndex());
-    AppSettings::sync();
+    const QJsonDocument state(QJsonObject{
+        {QStringLiteral("tracks"), array},
+        {QStringLiteral("index"), m_queue.playListIndex()}
+    });
+    if (!AppSettings::savePlaybackState(kQueueStateFile, state)) {
+        qWarning() << "[playback] 无法保存播放队列";
+        return;
+    }
+
+    // 新文件提交后才移除旧数据，写入失败时仍可从旧版配置恢复。
+    const auto options = QStringLiteral("Options");
+    const auto legacyQueue = QStringLiteral("lastQueue");
+    const auto legacyIndex = QStringLiteral("lastQueueIndex");
+    if (AppSettings::value(options, legacyQueue).isValid()
+        || AppSettings::value(options, legacyIndex).isValid()) {
+        AppSettings::remove(options, legacyQueue);
+        AppSettings::remove(options, legacyIndex);
+        AppSettings::sync();
+    }
 }
 
 void Playback::loadQueue()
@@ -1569,10 +1585,18 @@ void Playback::loadQueue()
     Config *config = Config::instance();
 
     if (m_queue.count() == 0 && config->autoRestoreQueue()) {
-        const QJsonDocument document = QJsonDocument::fromJson(config->lastQueue().toUtf8());
-        if (document.isArray()) {
+        const QJsonObject state = AppSettings::loadPlaybackState(kQueueStateFile).object();
+        QJsonValue savedTracks = state.value(QStringLiteral("tracks"));
+        int index = state.value(QStringLiteral("index")).toInt(-1);
+        if (!savedTracks.isArray()) {
+            const auto options = QStringLiteral("Options");
+            const auto legacy = AppSettings::value(options, QStringLiteral("lastQueue")).toString();
+            savedTracks = QJsonDocument::fromJson(legacy.toUtf8()).array();
+            index = AppSettings::get<int>(options, "lastQueueIndex", -1);
+        }
+        const QJsonArray array = savedTracks.toArray();
+        if (!array.isEmpty()) {
             QVector<QueueTrack> tracks;
-            const QJsonArray array = document.array();
             tracks.reserve(array.size());
             for (const QJsonValue &value : array) {
                 const QJsonObject object = value.toObject();
@@ -1588,7 +1612,6 @@ void Playback::loadQueue()
             }
             if (!tracks.isEmpty()) {
                 m_queue.appendTracks(tracks, false);
-                const int index = config->lastQueueIndex();
                 if (index >= 0 && index < m_queue.count()) {
                     m_queue.setPlayListIndex(index);
                     m_cursor.setIndex(index);

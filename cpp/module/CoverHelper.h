@@ -13,6 +13,10 @@ namespace TagLib {
 class FileRef;
 }
 
+namespace MediaSidecar {
+class DirectoryIndex;
+}
+
 // 内嵌封面像素转缓存文件
 class CoverHelper : public QObject
 {
@@ -51,8 +55,10 @@ public:
     // TagLib 打开音频取内嵌封面：命中缓存直接返回，否则缩到 kCoverSize 写入 cacheDir（JPEG）。
     // metaOut 非空时顺带带回 title/artist（同名 .json 优先）；failedOut 区分「没读到」与「确实没有封面」。
     static QString readCoverFromTag(const QString &sourcePath, const QString &cacheDir,
-                                    Metadata *metaOut = nullptr, bool *failedOut = nullptr);
-    static Metadata readMetadata(const QFileInfo &fileInfo, TagLib::FileRef *openRef = nullptr);
+                                    Metadata *metaOut = nullptr, bool *failedOut = nullptr,
+                                    MediaSidecar::DirectoryIndex *sidecars = nullptr);
+    static Metadata readMetadata(const QFileInfo &fileInfo, TagLib::FileRef *openRef = nullptr,
+                                 MediaSidecar::DirectoryIndex *sidecars = nullptr);
 
 private:
     static Metadata metadataFromTag(TagLib::FileRef &ref);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QSettings>
+#include <QJsonDocument>
 #include <QString>
 #include <QVariant>
 
@@ -11,6 +12,8 @@ public:
     static void setValue(const QString &group, const QString &key, const QVariant &value);
     static void remove(const QString &group, const QString &key);
     static void sync();
+    static QJsonDocument loadPlaybackState(const QString &fileName);
+    static bool savePlaybackState(const QString &fileName, const QJsonDocument &state);
 
     template <typename In>
     static In get(const QString &group, const char *key, const In &def)

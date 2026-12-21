@@ -177,18 +177,22 @@ public slots:
                 qWarning() << "[db] 写失败，连接已重开，任务重试一次";
                 reopen();
                 job(db);
+                // 重试失败的标记只属于当前任务，不能让下一项被重复执行。
+                writeFailed.store(false, std::memory_order_relaxed);
             }
         }
     }
 
-    void markWriteFailed(const QSqlError &error)
+    bool markWriteFailed(const QSqlError &error)
     {
         const QString text = error.databaseText() + error.driverText();
         if (error.nativeErrorCode() == QLatin1String("8")
             || text.contains(QLatin1String("readonly"), Qt::CaseInsensitive)
             || text.contains(QLatin1String("read-only"), Qt::CaseInsensitive)) {
             writeFailed.store(true, std::memory_order_relaxed);
+            return true;
         }
+        return false;
     }
 
     void close()
@@ -243,9 +247,9 @@ void DbService::submit(Job job)
         QMetaObject::invokeMethod(m_impl->worker, "drain", Qt::QueuedConnection);
 }
 
-void DbService::markWriteFailed(const QSqlError &error)
+bool DbService::markWriteFailed(const QSqlError &error)
 {
-    instance()->m_impl->worker->markWriteFailed(error);
+    return instance()->m_impl->worker->markWriteFailed(error);
 }
 
 QString DbService::dataDir()

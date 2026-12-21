@@ -44,6 +44,38 @@ struct FavoriteIndex {
 
 FavoriteIndex g_index;
 
+QSqlError deleteFavorites(QSqlDatabase &db, const QSet<TrackKey> &tracks,
+                          const QString &type, int &removedCount)
+{
+    if (!db.transaction())
+        return db.lastError();
+
+    QSqlError error;
+    {
+        QSqlQuery query(db);
+        if (!query.prepare(QStringLiteral("DELETE FROM favorites WHERE type=? AND id=? AND source=?"))) {
+            error = query.lastError();
+        } else {
+            query.bindValue(0, type);
+            for (const TrackKey &track : tracks) {
+                query.bindValue(1, track.first);
+                query.bindValue(2, track.second);
+                if (!query.exec()) {
+                    error = query.lastError();
+                    break;
+                }
+                removedCount += query.numRowsAffected();
+            }
+        }
+    }
+
+    if (!error.isValid() && !db.commit())
+        error = db.lastError();
+    if (error.isValid())
+        db.rollback();
+    return error;
+}
+
 }
 
 FavoritesModel::FavoritesModel(QObject *parent)
@@ -440,6 +472,54 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type, int 
                 self->refreshModel();
         });
     });
+}
+
+void FavoritesModel::removeFavorites(const QVariantList &entries, const QString &type)
+{
+    QSet<TrackKey> tracks;
+    tracks.reserve(entries.size());
+    for (const QVariant &entry : entries) {
+        const QVariantMap row = entry.toMap();
+        const QString id = row.value(QStringLiteral("id")).toString();
+        bool validSource = false;
+        const int source = row.value(QStringLiteral("source")).toInt(&validSource);
+        if (!id.isEmpty() && validSource)
+            tracks.insert({id, source});
+    }
+    if (type.isEmpty() || tracks.isEmpty()) {
+        emit removeFavoritesFinished(0, {});
+        return;
+    }
+
+    QPointer<FavoritesModel> self(this);
+    DbService::instance()->submit(
+        [self, tracks = std::move(tracks), type, retried = false](QSqlDatabase &db) mutable {
+            int removedCount = 0;
+            const QSqlError error = deleteFavorites(db, tracks, type, removedCount);
+            if (error.isValid() && !retried && DbService::markWriteFailed(error)) {
+                retried = true;
+                return; // DbService 会在重连后再运行一次，届时才报告结果。
+            }
+
+            DbService::post(QCoreApplication::instance(), [self, tracks, type, removedCount, error] {
+                if (error.isValid()) {
+                    qWarning() << "[favorites] 批量取消收藏失败:" << error.text();
+                    if (self)
+                        emit self->removeFavoritesFinished(0, QStringLiteral("取消收藏失败：") + error.text());
+                    return;
+                }
+
+                if (auto it = g_index.byType.find(type); it != g_index.byType.end())
+                    it->subtract(tracks);
+                bumpRevision();
+                for (FavoritesModel *model : std::as_const(s_instances)) {
+                    if (model->m_filterType.isEmpty() || model->m_filterType == type)
+                        model->refreshModel();
+                }
+                if (self)
+                    emit self->removeFavoritesFinished(removedCount, {});
+            });
+        });
 }
 
 bool FavoritesModel::isFavorite(const QString &id, const QString &type, int source) const

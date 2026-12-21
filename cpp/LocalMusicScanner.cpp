@@ -6,6 +6,7 @@
 #include "SearchResultModel.h"
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
@@ -35,6 +36,9 @@ void LocalScanWorker::run(const ScanRequest &request)
 
     m_index.clear();
     m_indexGeneration = gen;
+    m_enrichedRows = 0;
+    m_coverCacheDir = request.cacheDir;
+    m_sidecars.clear();
     const QString &path = request.folder;
     if (path.isEmpty()) {
         emit failed(gen, QStringLiteral("empty folder"));
@@ -89,31 +93,57 @@ void LocalScanWorker::run(const ScanRequest &request)
     }
     if (cancelled())
         return;
-    // 先按文件名交出搜索副本，扫描一结束就能搜
-    m_index = list;
-    emit finished(gen, list);
+    m_index = std::move(list);
+    emit finished(gen, m_index);
+    scheduleEnrichment(gen);
+}
 
-    // 元数据富集：同线程逐文件一次 TagLib，按 50 个一批回传，UI 渐进刷新
-    const int total = list.size();
-    int chunkStart = 0;
-    for (int i = 0; i < total; ++i) {
-        if (cancelled())
-            return;
+void LocalScanWorker::scheduleEnrichment(quint64 gen)
+{
+    // 批次之间回到事件循环，让按文件名搜索和删除可以及时执行。
+    QMetaObject::invokeMethod(this, [this, gen] { enrichBatch(gen); }, Qt::QueuedConnection);
+}
+
+void LocalScanWorker::enrichBatch(quint64 gen)
+{
+    if (m_indexGeneration != gen)
+        return;
+    if (generation.load() != gen) {
+        m_sidecars.clear();
+        return;
+    }
+
+    constexpr qsizetype kMaxBatchSize = 50;
+    constexpr int kBatchBudgetMs = 20;
+    const qsizetype first = m_enrichedRows;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (m_enrichedRows < m_index.size()
+           && m_enrichedRows - first < kMaxBatchSize
+           && generation.load() == gen) {
         CoverHelper::Metadata meta;
-        LocalFileEntry &e = list[i];
-        e.coverUrl = CoverHelper::readCoverFromTag(e.path, request.cacheDir, &meta);
+        LocalFileEntry &e = m_index[m_enrichedRows++];
+        e.coverUrl = CoverHelper::readCoverFromTag(e.path, m_coverCacheDir, &meta, nullptr, &m_sidecars);
         e.title = meta.title;
         e.artist = meta.artist;
         e.duration = meta.duration;
-        if (i - chunkStart == 49 || i == total - 1) {
-            emit enriched(gen, chunkStart, list.mid(chunkStart, i + 1 - chunkStart));
-            chunkStart = i + 1;
-            emit progress(gen, i + 1);
-        }
+        if (elapsed.elapsed() >= kBatchBudgetMs)
+            break;
     }
-    // 富集完成后再交一次，此时 title/artist 也可搜
-    m_index = list;
-    emit enrichDone(gen, total);
+    if (generation.load() != gen) {
+        m_sidecars.clear();
+        return;
+    }
+    if (m_enrichedRows > first) {
+        emit enriched(gen, first, m_index.mid(first, m_enrichedRows - first));
+        emit progress(gen, m_enrichedRows);
+    }
+    if (m_enrichedRows < m_index.size()) {
+        scheduleEnrichment(gen);
+    } else {
+        m_sidecars.clear();
+        emit enrichDone(gen, m_index.size());
+    }
 }
 
 // worker 线程执行；分批 emit 让 UI 边收边显示
@@ -123,7 +153,7 @@ void LocalScanWorker::search(const QString &needle, quint64 searchGeneration)
         return;
     const int total = m_index.size();
     if (needle.isEmpty() || total == 0 || m_indexGeneration != generation.load()) {
-        emit searchDone(searchGeneration, 0);
+        emit searchDone(searchGeneration, 0, true);
         return;
     }
 
@@ -150,7 +180,7 @@ void LocalScanWorker::search(const QString &needle, quint64 searchGeneration)
     }
     if (!batch.isEmpty())
         emit searchBatch(searchGeneration, batch);
-    emit searchDone(searchGeneration, hits);
+    emit searchDone(searchGeneration, hits, m_enrichedRows == m_index.size());
 }
 
 // 不检查 cancel：删除是用户确认过的操作，中途被取消会出现「删一半」
@@ -184,11 +214,18 @@ void LocalScanWorker::deleteFiles(const QStringList &paths)
             targets.insert(path);
         QList<LocalFileEntry> kept;
         kept.reserve(m_index.size());
-        for (const LocalFileEntry &entry : m_index) {
-            if (!targets.contains(entry.path))
+        qsizetype enrichedRows = 0;
+        for (qsizetype i = 0; i < m_index.size(); ++i) {
+            const LocalFileEntry &entry = m_index.at(i);
+            if (!targets.contains(entry.path)) {
                 kept.append(entry);
+                if (i < m_enrichedRows)
+                    ++enrichedRows;
+            }
         }
         m_index = std::move(kept);
+        m_enrichedRows = enrichedRows;
+        m_sidecars.clear();
     }
 
     emit deleteFinished(generation.load(), removed, failed);
@@ -420,6 +457,7 @@ void LocalMusicScanner::deleteFiles(const QVariantList &paths)
 void LocalMusicScanner::startSearch(const QString &text)
 {
     m_searchText = text.trimmed();
+    m_searchNeedsRefresh = false;
     m_searchResults->clearRows();
 
     if (m_searchText.isEmpty()) {
@@ -455,6 +493,7 @@ void LocalMusicScanner::clearSearch()
     if (m_worker)
         m_worker->latestSearchGeneration.store(generation, std::memory_order_release);
     m_searchText.clear();
+    m_searchNeedsRefresh = false;
     m_searchResults->clearRows();
     if (m_searchActive) {
         m_searchActive = false;
@@ -489,10 +528,11 @@ void LocalMusicScanner::onWorkerSearchBatch(quint64 searchGeneration, const QLis
         m_searchResults->appendBatch(batch);
 }
 
-void LocalMusicScanner::onWorkerSearchDone(quint64 searchGeneration, int total)
+void LocalMusicScanner::onWorkerSearchDone(quint64 searchGeneration, int total, bool metadataComplete)
 {
     if (searchGeneration != m_searchGeneration.load())
         return;
+    m_searchNeedsRefresh = !metadataComplete;
     emit searchFinished(total);
 }
 
@@ -540,6 +580,8 @@ void LocalMusicScanner::onWorkerEnrichDone(quint64 gen, int count)
 {
     if (gen != m_generation.load())
         return;
+    if (m_searchNeedsRefresh)
+        startSearch(m_searchText);
     emit metadataReady(count);
 }
 

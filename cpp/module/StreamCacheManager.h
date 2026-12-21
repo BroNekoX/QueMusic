@@ -150,7 +150,7 @@ public:
 
     // 变更缓存目录并重建；不做迁移（在途会话仍写各自创建时的目录）
     void setCacheDir(const QString &dir);
-    // 缓存占用上限；obtain() 时超限触发 LRU。<= 0 表示不限制
+    // 缓存占用上限。<= 0 表示不限制
     void setLimitBytes(qint64 bytes);
 
     // 取（或复用）一个缓存键的会话，引用计数 +1。
@@ -174,13 +174,16 @@ private:
     QNetworkAccessManager *nam() const { return m_nam; }
     void forgetSession(const StreamCacheSession *session);
     QSet<QString> protectedSessionPaths() const;
-    void pruneLru(const QSet<QString> &extraProtected);
+    void requestPrune();
+    void pruneLru();
     void onSessionSettled();
     void ensureDir();
 
     QNetworkAccessManager *m_nam = nullptr;
     QString m_cacheDir;
     qint64 m_limitBytes = 1024LL * 1024 * 1024;
+    QElapsedTimer m_lastPrune;
+    QTimer m_pruneTimer;
     QHash<QString, StreamCacheSession *> m_sessions; // 按 .part 绝对路径复用活跃会话
     QSet<QString> m_deferredDeletes;                 // clearCache 时被活跃会话占住、待其归还后删的路径
 };
